@@ -20,6 +20,7 @@ var btn_wave: Button
 var btn_fullscreen: Button
 var btn_speed: Button
 var btn_pause: Button
+var btn_quality: Button
 var pause_root: Control
 var shop_btns: Array = []
 
@@ -344,10 +345,10 @@ func _build_shop() -> void:
 	p.anchor_right = 0.5
 	p.anchor_top = 1.0
 	p.anchor_bottom = 1.0
-	# 8 种塔 + 波次按钮：面板要比 7 种塔时再宽一点，否则最后两个按钮会被挤出屏幕
-	p.offset_left = -588
+	# 6 种塔 + 波次按钮（狙击塔 / 弹射塔下线后从 8 收窄到 6）
+	p.offset_left = -470
 	p.offset_top = -104
-	p.offset_right = 588
+	p.offset_right = 470
 	p.offset_bottom = -16
 	_style_panel(p)
 	ui_root.add_child(p)
@@ -357,7 +358,7 @@ func _build_shop() -> void:
 	hb.add_theme_constant_override("separation", 10)
 	p.add_child(hb)
 
-	for k in [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.SNIPER, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.BOUNCE, Tower.Kind.POISON]:
+	for k in [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]:
 		var b := Button.new()
 		b.custom_minimum_size = Vector2(96, 60)
 		b.pressed.connect(_on_shop_pressed.bind(k))
@@ -1531,8 +1532,8 @@ func _build_pause() -> void:
 	wrap.anchor_bottom = 0.5
 	wrap.offset_left = -220
 	wrap.offset_right = 220
-	wrap.offset_top = -150
-	wrap.offset_bottom = 150
+	wrap.offset_top = -195
+	wrap.offset_bottom = 195
 	_style_panel(wrap)
 	pause_root.add_child(wrap)
 
@@ -1559,6 +1560,13 @@ func _build_pause() -> void:
 	restart.custom_minimum_size = Vector2(0, 56)
 	restart.pressed.connect(_on_restart)
 	vb.add_child(restart)
+
+	# 画质档：卡到整台电脑都发涩的时候，这里直接把阴影 / 特效 / 3D 分辨率降下来
+	btn_quality = Button.new()
+	btn_quality.custom_minimum_size = Vector2(0, 56)
+	btn_quality.pressed.connect(_on_quality_pressed)
+	vb.add_child(btn_quality)
+	update_quality_text(0)
 
 # ---------------------------------------------------------------- 刷新
 
@@ -1589,10 +1597,19 @@ func refresh() -> void:
 	if b["crit"] > 0.001: parts.append("暴击%d%%" % int(b["crit"] * 100.0))
 	if b["gold_wave"] > 0: parts.append("波次金币+%d" % int(b["gold_wave"]))
 	if b["interest"] > 0.001: parts.append("利息%d%%" % int(b["interest"] * 100.0))
+	# 塔专属遗物（箭术精通 / 重炮强化 / 雷电增幅 / 淬毒工坊）：只改某一类塔的伤害。
+	# 这一行必须显示 —— 否则拿完卡，状态栏还是「暂无强化」，玩家会以为卡没生效。
+	var tdmg: Dictionary = b.get("tower_dmg", {})
+	for k in [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.TESLA, Tower.Kind.POISON]:
+		var tv := float(tdmg.get(k, 0.0))
+		if tv > 0.001:
+			parts.append("%s +%d%%" % [str(Tower.DATA[k]["name"]), int(round(tv * 100.0))])
 	# 新增的「状态 / 反应 / 触发」类遗物也要在状态栏里有名字，否则玩家不知道自己在吃什么加成
 	if float(b.get("melt_dmg", 0.0)) > 0.001: parts.append("融化+%d%%" % int(float(b["melt_dmg"]) * 100.0))
 	if float(b.get("overload_dmg", 0.0)) > 0.001: parts.append("超载+%d%%" % int(float(b["overload_dmg"]) * 100.0))
 	if float(b.get("poison_dps", 0.0)) > 0.001: parts.append("中毒%d/s" % int(float(b["poison_dps"])))
+	if float(b.get("poison_pool_r", 0.0)) > 0.001: parts.append("毒池 +%.1f" % float(b["poison_pool_r"]))
+	if float(b.get("poison_rot", 0.0)) > 0.001: parts.append("毒蚀 %d%%" % int(float(b["poison_rot"]) * 100.0))
 	if float(b.get("bleed_dps", 0.0)) > 0.001: parts.append("流血%d/s" % int(float(b["bleed_dps"])))
 	if float(b.get("armor_break", 0.0)) > 0.001: parts.append("破甲%d%%" % int(minf(float(b["armor_break"]), 1.0) * 100.0))
 	if float(b.get("vuln", 0.0)) > 0.001: parts.append("易伤%d%%" % int(float(b["vuln"]) * 100.0))
@@ -1602,7 +1619,7 @@ func refresh() -> void:
 	if float(b.get("refund", 0.5)) > 0.501: parts.append("回收%d%%" % int(float(b["refund"]) * 100.0))
 	lbl_buff.text = " ".join(parts) if parts.size() > 0 else "暂无强化"
 
-	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.SNIPER, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.BOUNCE, Tower.Kind.POISON]
+	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]
 	var picked: int = int(main.get("build_kind")) if main != null else -1
 	for i in range(shop_btns.size()):
 		var k: int = kinds[i]
@@ -1949,7 +1966,7 @@ func show_end(win: bool, next_map_id: String = "") -> void:
 		end_title.add_theme_color_override("font_color", Color(0.45, 1.0, 0.60))
 		var extra := ""
 		if next_map_id != "":
-			extra = "\n东侧的裂口后面是「%s」，潮水还没退干净。" % MapDefs.name_of(next_map_id)
+			extra = "\n东侧的裂口后面是「%s」，潮水还没退干净。\n新地图的焰心与金币会重置。" % MapDefs.name_of(next_map_id)
 		end_sub.text = "终焉水晶仍在呼吸。\n你守住了全部 %d 波蚀潮，剩余焰心（生命）：%d%s\n可继续挑战「余潮」无尽模式！" % [Waves.TOTAL, GameState.lives, extra]
 		end_btn2.visible = true
 		end_btn_next.visible = next_map_id != ""
@@ -2066,13 +2083,27 @@ func _on_resume_pressed() -> void:
 		main.call("toggle_pause")
 
 
+## 暂停面板的「画质」按钮：高 → 中 → 低 循环。选择由 Main 负责应用并存进存档。
+func _on_quality_pressed() -> void:
+	Sound.play("click")
+	if main != null:
+		main.call("cycle_quality_preset")
+
+
+func update_quality_text(base: int) -> void:
+	if btn_quality == null:
+		return
+	var names := ["高（144 帧·阴影开）", "中（60 帧·关阴影）", "低（30 帧·最低画质）"]
+	btn_quality.text = "画质：%s" % names[clampi(base, 0, 2)]
+
+
 func _on_endless() -> void:
 	Sound.play("click")
 	if main != null:
 		main.call("continue_endless")
 
 
-## 结算面板「前往下一张地图」：金币 / 生命继承，塔和卡牌不继承
+## 结算面板「前往下一张地图」：新图从零开始（金币 / 焰心重置，塔和卡牌不继承）
 func _on_end_next() -> void:
 	Sound.play("click")
 	if main == null or _end_next_id == "":
@@ -2093,7 +2124,7 @@ func update_speed(s: float) -> void:
 
 
 func update_shop_highlight(build_kind: int) -> void:
-	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.SNIPER, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.BOUNCE, Tower.Kind.POISON]
+	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]
 	for i in range(shop_btns.size()):
 		var k: int = kinds[i]
 		var b: Button = shop_btns[i]

@@ -725,28 +725,14 @@ def build_poison(level):
     return t, u, piv
 
 
+# 只生成现役的 6 座塔。狙击塔 / 弹射塔已下线（2026-11-27），
+# build_sniper / build_bounce 先留着 —— 想恢复的话把它们加回这张表、再补 TowerData 的枚举即可。
 TOWERS = {
     "arrow": (build_arrow, "箭塔"),
     "cannon": (build_cannon, "炮塔"),
     "frost": (build_frost, "冰塔"),
-    "sniper": (build_sniper, "狙击塔"),
     "tesla": (build_tesla, "电塔"),
     "flame": (build_flame, "火塔"),
-    "bounce": (build_bounce, "弹射塔"),
-    "poison": (build_poison, "毒瓶塔"),
-}
-
-MAX_LEVEL = 3
-
-
-TOWERS = {
-    "arrow": (build_arrow, "箭塔"),
-    "cannon": (build_cannon, "炮塔"),
-    "frost": (build_frost, "冰塔"),
-    "sniper": (build_sniper, "狙击塔"),
-    "tesla": (build_tesla, "电塔"),
-    "flame": (build_flame, "火塔"),
-    "bounce": (build_bounce, "弹射塔"),
     "poison": (build_poison, "毒瓶塔"),
 }
 

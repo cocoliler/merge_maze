@@ -67,6 +67,13 @@ const SLOT_GAP := 2
 ## 直接不生成。1 = 水格及其 8 邻域都不放塔，给河岸留一圈草地。
 const SLOT_WATER_GAP := 1
 
+## 家门前 HOME_SLOT_RADIUS 格（曼哈顿，按最近的 home 格算）以内**不做稀疏采样**：
+## 水晶最后一段路必须保证至少有一处台子够得着，否则会出现「怪走到水晶前谁都打不到」的盲区。
+## 霜渊一开始就是这样：两条雪径在 (24,17)/(25,16) 汇合，紧贴水晶的那四格
+## 离最近的台子 8.0~8.25 世界单位，而最远的箭塔也只有 7.0 —— 完全是射程外。
+## 采样 `(x+y)%3` 在这片只剩零星几个合法位，不豁免的话一个都留不下。
+const HOME_SLOT_RADIUS := 4
+
 const DIRS := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 
 ## 地形装饰 / 敌人路线 / 河道参数都不再写死在这里 —— 它们是「地图数据」，
@@ -493,10 +500,20 @@ func _make_build_slots() -> Array[Vector2i]:
 				continue
 			if not _is_slot_candidate(c):
 				continue
-			if (x + y) % SLOT_MOD != 0:
+			# 家门前的小圈里不采样：那一片本来就因为「8 邻域不能有路」剩不下几个位置，
+			# 再抽稀就可能一个都不剩（见 HOME_SLOT_RADIUS 的说明）。
+			if not _near_home(c) and (x + y) % SLOT_MOD != 0:
 				continue
 			out.append(c)
 	return out
+
+
+## 家门前保护区：离最近的 home 格不超过 HOME_SLOT_RADIUS 格
+func _near_home(c: Vector2i) -> bool:
+	for h in home_cells:
+		if absi(h.x - c.x) + absi(h.y - c.y) <= HOME_SLOT_RADIUS:
+			return true
+	return false
 
 
 func _is_slot_candidate(c: Vector2i) -> bool:
@@ -2113,6 +2130,13 @@ func swim_route_home(from: Vector2i) -> Dictionary:
 		var via := _route_via_swim_cross(from)
 		if not via.is_empty():
 			return via
+		# 起点在**另一条**雪径上（霜渊的西侧入口就不经过 (9,3) 那个分岔口）：
+		# 横穿段照样从画好的出口上岸。不能让 A* 自己收尾 —— 水面每格 0.85 比雪径便宜，
+		# 它会在出水前多蹭一格水面（实测 (19,10) → (19,11) → (20,11)），
+		# 玩家看到的就是「都游到岸边了，先往下走一步再上岸」。
+		var via_exit := _route_via_swim_exit(from)
+		if not via_exit.is_empty():
+			return via_exit
 	# 起点不在路 / 小径 / 水上（上帝模式点的是空地）：先走到最近的可走格，
 	# 再把「原来那一格」补在路线最前面 —— 看起来就是它先走上路面，再决定要不要下水。
 	var lead: Array[Vector2i] = []
@@ -2122,11 +2146,22 @@ func swim_route_home(from: Vector2i) -> Dictionary:
 		if begin_cell == from:
 			return out
 		lead.append(from)
+	var cells := _swim_astar(begin_cell, home_cells)
+	if cells.is_empty():
+		return out
+	return _swim_route_pack(cells, lead)
 
-	# 水面**更便宜**：这个权重表达的不是「走多快」，而是「它愿不愿意下水」。
-	# 用 1.0 时，绕湖的雪径和穿湖的距离差不多，A* 会挑中绕湖 → 碎冰者根本不湿身；
-	# 调到 0.85，只要过湖不比绕路明显更远，它就会砸冰横穿。
+
+## 碎冰者的带权最短路：从 begin 走到 goals 里任意一格。
+##   陆地格：只走雪径 / 破冰小径 / 基地（塔位不算路，塔本来就建在路外）；
+##   水面格：全部可走，但每格 WATER_COST —— 这不是「走多快」，而是「它愿不愿意下水」。
+##           用 1.0 时绕湖和穿湖差不多贵，A* 会挑绕湖 → 碎冰者根本不湿身；
+##           0.85 让它只要过湖不比绕路明显更远就砸冰横穿。
+func _swim_astar(begin: Vector2i, goals: Array[Vector2i]) -> Array[Vector2i]:
 	const WATER_COST := 0.85
+	var cells: Array[Vector2i] = []
+	if goals.is_empty() or not _swim_passable(begin):
+		return cells
 	var total := COLS * ROWS
 	var g := PackedFloat32Array()
 	g.resize(total)
@@ -2137,11 +2172,11 @@ func swim_route_home(from: Vector2i) -> Dictionary:
 	var done := PackedByteArray()
 	done.resize(total)
 
-	var goals := {}
-	for h in home_cells:
-		goals[idx(h)] = true
+	var goal_idx := {}
+	for h in goals:
+		goal_idx[idx(h)] = true
 
-	var start := idx(begin_cell)
+	var start := idx(begin)
 	g[start] = 0.0
 	var open: Array[int] = [start]
 	var goal := -1
@@ -2151,7 +2186,7 @@ func swim_route_home(from: Vector2i) -> Dictionary:
 		var best_f := INF
 		for i in range(open.size()):
 			var oi: int = open[i]
-			var f: float = g[oi] + _swim_h(oi, goals)
+			var f: float = g[oi] + _swim_h(oi, goal_idx)
 			if f < best_f:
 				best_f = f
 				best_i = i
@@ -2160,7 +2195,7 @@ func swim_route_home(from: Vector2i) -> Dictionary:
 		if done[cur] != 0:
 			continue
 		done[cur] = 1
-		if goals.has(cur):
+		if goal_idx.has(cur):
 			goal = cur
 			break
 		var cc := Vector2i(cur % COLS, cur / COLS)
@@ -2184,16 +2219,21 @@ func swim_route_home(from: Vector2i) -> Dictionary:
 				prev[ni] = cur
 				open.append(ni)
 	if goal < 0:
-		return out
+		return cells
 
-	var cells: Array[Vector2i] = []
 	var walk := goal
 	while walk >= 0:
 		cells.append(Vector2i(walk % COLS, walk / COLS))
 		walk = prev[walk]
 	cells.reverse()
+	return cells
 
-	# 水面连续段：取最长的一段（正常就是一整段，保险起见防兜底路径来回上岸）
+
+## 逐格序列 → swim_route_home() 的返回格式：
+## 水面连续段取最长的一段（正常就是一整段，保险起见防兜底路径来回上岸）；
+## lead 是「上帝模式把怪放在空地上」时先走回路面的那一段，整体补在最前面，
+## 水面段下标跟着后移，Enemy 才知道哪几格在水里。
+func _swim_route_pack(cells: Array[Vector2i], lead: Array[Vector2i]) -> Dictionary:
 	var best_from := -1
 	var best_to := -1
 	var run_from := -1
@@ -2206,19 +2246,16 @@ func swim_route_home(from: Vector2i) -> Dictionary:
 				best_to = i
 		else:
 			run_from = -1
-	# 补上「从原地先走到路面」那一段：水面段下标整体后移，Enemy 才知道哪几格在水里
+	var out_cells := cells
 	if not lead.is_empty():
 		var merged: Array[Vector2i] = []
 		merged.append_array(lead)
 		merged.append_array(cells)
-		cells = merged
+		out_cells = merged
 		if best_from >= 0:
 			best_from += lead.size()
 			best_to += lead.size()
-	out["cells"] = cells
-	out["from"] = best_from
-	out["to"] = best_to
-	return out
+	return {"cells": out_cells, "from": best_from, "to": best_to}
 
 
 ## 按地图数据画好的横穿路线拼一条「雪径 → 横穿水面 → 另一条雪径」的路线。
@@ -2260,6 +2297,49 @@ func _route_via_swim_cross(from: Vector2i) -> Dictionary:
 	out["from"] = best_from
 	out["to"] = best_to
 	return out
+
+
+## 起点所在的雪径不经过 swim_cross 的入口格时的兜底：
+## A* 走到**画好的出口格**，再顺着出口所属的雪径回家。
+## 出口格本身就是岸上的雪径格，所以「上岸」一定发生在画出来的那一格 ——
+## 不会像纯 A* 那样在水面多蹭一格（(19,10)→(19,11)→(20,11)）才爬上岸。
+func _route_via_swim_exit(from: Vector2i) -> Dictionary:
+	var out := {}
+	if _swim_cross.size() < 2:
+		return out
+	var tail: Vector2i = _swim_cross[_swim_cross.size() - 1]
+	if not _swim_passable(tail):
+		return out
+	var lead: Array[Vector2i] = []
+	var begin_cell := from
+	if not _swim_passable(begin_cell):
+		begin_cell = _nearest_swim_cell(from)
+		if begin_cell == from:
+			return out
+		lead.append(from)
+	if begin_cell == tail:
+		return out
+	var tail_goal: Array[Vector2i] = [tail]
+	var cells := _swim_astar(begin_cell, tail_goal)
+	if cells.is_empty():
+		return out
+	# 这一段压根没下水（比如怪已经在出口附近）：别为了「套横穿路线」绕一大圈草坪，
+	# 交回雪径那条普通路线。
+	var wet := false
+	for c in cells:
+		if _is_water(c):
+			wet = true
+			break
+	if not wet:
+		return out
+	var tail_lane := path_home_cells_from(tail)
+	if tail_lane.is_empty():
+		return out
+	var merged: Array[Vector2i] = []
+	merged.append_array(cells)
+	for i in range(1, tail_lane.size()):
+		merged.append(tail_lane[i])
+	return _swim_route_pack(merged, lead)
 
 
 ## 碎冰者的可走判定：水面一律可走（它能砸冰），陆地**只走固定路线和破冰小径**。

@@ -20,6 +20,11 @@ var total_kills: int = 0
 var total_leaks: int = 0
 var best_wave: int = 0
 
+## 画质预设：-1 = 还没选过（首次进游戏按显卡型号自动判断），0 高 / 1 中 / 2 低。
+## 写进存档而不是只放内存：整台电脑被拖卡的用户改一次就该一直有效，
+## 不该每次重开又回到「高」再卡一遍。
+var quality_preset: int = -1
+
 ## 冰湖是否已经被凿穿（碎冰者第一次下水时置 true）。
 ## 霜崽自己砸不开冰面：只有这张图上的冰面通过一次以后，它才会选水下路线。
 ## 换图 / 重开都会走 reset()，所以这个标记天然按「一局一张图」重置。
@@ -29,10 +34,8 @@ var ice_opened: bool = false
 ## 开发用开关，由上帝模式面板控制；换图 / 重开走 reset() 自动关掉。
 var crystal_invincible: bool = false
 
-## 跨地图继承：进入下一张地图前由 Main 写入，reset() 消费一次后清空（-1 = 不继承）。
-## 只带金币 / 生命 —— 塔和卡牌 buff 不继承，新地图从零布防。
-var carry_gold: int = -1
-var carry_lives: int = -1
+## 跨地图：**什么都不继承**。前往下一张地图时金币 / 焰心（水晶生命）都回到初始值，
+## 塔和卡牌 buff 也不带过去 —— 每张图都是一局全新的防守（见 Main.go_to_next_map）。
 
 ## Roguelike 全局增益，卡牌会修改这里的值
 var buffs := {
@@ -49,6 +52,10 @@ var buffs := {
 	"overload_dmg": 0.0, # 超载反应（喷火塔引爆感电）额外加成
 	"poison_dps": 0.0,   # 所有塔子弹附带的中毒每秒伤害（0 = 无）
 	"poison_time": 3.0,
+	# 毒瓶塔专属（只影响毒瓶塔砸出来的毒池，不影响上面的「子弹附带中毒」）
+	"poison_pool_r": 0.0,    # 毒池半径加成（米）
+	"poison_pool_time": 0.0, # 毒池停留时间加成（秒）
+	"poison_rot": 0.0,       # 毒池腐蚀：站在池里的敌人护甲 -X（离开后 2 秒恢复）
 	"bleed_dps": 0.0,    # 所有塔子弹附带的流血每秒伤害（0 = 无）
 	"bleed_time": 2.5,
 	"armor_break": 0.0,  # 命中后的破甲量（敌人护甲 -X，叠加时取最大值）
@@ -61,10 +68,8 @@ var buffs := {
 
 
 func reset() -> void:
-	gold = carry_gold if carry_gold >= 0 else START_GOLD
-	lives = carry_lives if carry_lives >= 0 else START_LIVES
-	carry_gold = -1
-	carry_lives = -1
+	gold = START_GOLD
+	lives = START_LIVES
 	wave = 0
 	running = true
 	wave_active = false
@@ -86,6 +91,9 @@ func reset() -> void:
 		"overload_dmg": 0.0,
 		"poison_dps": 0.0,
 		"poison_time": 3.0,
+		"poison_pool_r": 0.0,
+		"poison_pool_time": 0.0,
+		"poison_rot": 0.0,
 		"bleed_dps": 0.0,
 		"bleed_time": 2.5,
 		"armor_break": 0.0,
@@ -141,9 +149,21 @@ func load_save() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(SAVE_PATH) == OK:
 		best_wave = int(cf.get_value("game", "best_wave", 0))
+		quality_preset = int(cf.get_value("graphics", "quality", -1))
 
 
 func save_best() -> void:
+	_patch_save("game", "best_wave", best_wave)
+
+
+func save_quality() -> void:
+	_patch_save("graphics", "quality", quality_preset)
+
+
+## 存档里现在不止一项（最高波次 + 画质）。每次都先读再改再写，
+## 否则「存最高波次」会把 graphics 段冲掉，画质设置下一局就丢了。
+func _patch_save(section: String, key: String, value) -> void:
 	var cf := ConfigFile.new()
-	cf.set_value("game", "best_wave", best_wave)
+	cf.load(SAVE_PATH)
+	cf.set_value(section, key, value)
 	cf.save(SAVE_PATH)

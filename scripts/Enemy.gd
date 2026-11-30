@@ -139,6 +139,15 @@ var _armor_break_timer: float = 0.0
 var _vuln: float = 0.0           # 易伤：受到伤害提高的比例
 var _vuln_timer: float = 0.0
 
+## 大首领的迷雾：站在雾里的这段时间不可锁定、免疫伤害、看不见身影。
+## 每 FOG_CHECK_INTERVAL 秒重查一次（不是每帧遍历雾团：同屏怪物上百只时，
+## 每帧 × 每团雾的距离检测纯属浪费，0.12 秒的进入/离开延迟玩家根本感觉不到）。
+var _in_fog: bool = false
+var _fog_check: float = 0.0
+
+## 大首领「虚空赐福」的强化层数：每层体型 / 生命上限 / 移速一起涨，最多 BOSS_AURA_STACKS 层
+var _empower_stacks: int = 0
+
 var path_world: Array[Vector3] = []
 var path_idx: int = 0
 
@@ -341,11 +350,11 @@ func _apply_elites() -> void:
 
 # ---------------------------------------------------------------- 首领技能
 ## 首领不再是「血更厚的木桩」：小首领靠战吼 / 集结带动整波冲锋，
-## 大首领靠压制脉冲打断防线、半血狂暴决定战斗的后半段节奏。
+## 大首领靠迷雾拖住前排、虚空赐福把身边的怪堆成强化怪，半血狂暴决定战斗的后半段节奏。
 ## 数值全在 EnemyData 里，这里只负责表现与结算。
 
-## 首领是「有技能的那几只」：小首领（战吼 / 集结）、霜松（战吼 / 扎根）、大首领（脉冲 / 狂暴）、
-## 雪人王（雪球 / 暴雪）
+## 首领是「有技能的那几只」：小首领（战吼 / 集结）、霜松（战吼 / 扎根）、
+## 大首领（迷雾 / 虚空赐福 / 狂暴）、雪人王（雪球 / 暴雪 / 滚雪球）
 func is_boss() -> bool:
 	return kind == Kind.BOSS or kind == Kind.MINI_BOSS or kind == Kind.SNOWKING or kind == Kind.PINELORD
 
@@ -355,7 +364,7 @@ func _first_skill_delay() -> float:
 	if kind == Kind.MINI_BOSS or kind == Kind.PINELORD:
 		return float(EnemyData.WARCRY_INTERVAL) * 0.6
 	if kind == Kind.BOSS:
-		return float(EnemyData.BOSS_PULSE_INTERVAL) * 0.5
+		return float(EnemyData.BOSS_AURA_INTERVAL) * 0.5
 	if kind == Kind.SNOWKING:
 		return float(EnemyData.SNOWBALL_INTERVAL) * 0.5
 	return 0.0
@@ -391,8 +400,8 @@ func _tick_boss_skill(delta: float) -> void:
 		_skill_timer = snowball_interval()
 		_throw_snowball()
 	else:
-		_skill_timer = float(EnemyData.BOSS_PULSE_INTERVAL)
-		_pulse()
+		_skill_timer = float(EnemyData.BOSS_AURA_INTERVAL)
+		_empower_aura()
 
 
 ## 雪球冷却：半血「暴雪」之后砸得更勤
@@ -517,7 +526,8 @@ func _absorb_one() -> void:
 	for e in get_tree().get_nodes_in_group("enemies"):
 		if e == null or not is_instance_valid(e) or e == self:
 			continue
-		if e._rolled or e.is_boss() or e.flying or e.icebreak:
+		# 隐身 / 被卷 / 潜在冰下的都不卷：前两种本来就不该被「抓」，水下那只抓了等于把它拽上岸
+		if e._rolled or e.is_hidden() or e.is_boss() or e.flying or e.icebreak:
 			continue
 		if e.hp <= 0.0:
 			continue
@@ -663,36 +673,83 @@ func _release_roll() -> void:
 	Sound.play("explosion", -12.0)
 
 
-## 小首领「潮主」· 战吼：半径内的小怪集体加速，逼玩家先处理首领
+## 小首领「裂角斧手」· 战吼：半径内的**所有友军**集体加速（包括同行的大首领），
+## 逼玩家先处理首领。加速取最强、不叠乘，所以吼得越勤也不会滚成火箭。
 func _warcry() -> void:
 	var radius := float(EnemyData.WARCRY_RADIUS)
+	var count := 0
 	for e in get_tree().get_nodes_in_group("enemies"):
 		if e == null or not is_instance_valid(e) or e == self:
-			continue
-		if e.is_boss():
 			continue
 		if e.global_position.distance_to(global_position) > radius:
 			continue
 		e.apply_haste(float(EnemyData.WARCRY_HASTE), float(EnemyData.WARCRY_TIME))
+		e.pulse_warcry()
+		count += 1
 	var parent := get_parent()
 	Fx.ring(parent, global_position, Color(1.0, 0.62, 0.22), radius * 0.8, 0.45)
-	Fx.flash(parent, global_position + Vector3(0.0, 1.4, 0.0), Color(1.0, 0.72, 0.30), 1.0, 0.32)
+	Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.75, 0.0), Color(1.0, 0.72, 0.30), 1.2, 0.32)
+	if count > 0:
+		Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 0.55, 0.0),
+			"战吼", Color(1.0, 0.76, 0.34), false)
 	Sound.play("wave", -6.0)
 
 
-## 大首领「终焉之影」· 压制脉冲：范围内所有塔暂时熄火（不摧毁，只是停火）
-func _pulse() -> void:
-	var radius := float(EnemyData.BOSS_PULSE_RADIUS)
-	for t in get_tree().get_nodes_in_group("towers"):
-		if t == null or not is_instance_valid(t):
+## 战吼命中友军时的即时反馈：短促放大再回弹（纯表现，不改任何数值）
+func pulse_warcry() -> void:
+	if _body == null:
+		return
+	var base := _body.scale
+	var tw := create_tween()
+	tw.tween_property(_body, "scale", base * 1.12, 0.10)
+	tw.tween_property(_body, "scale", base, 0.20)
+
+
+## 大首领「烬冠祭司」· 虚空赐福：半径内的友军各叠一层强化。
+## 为什么不做成"光环持续生效"：那样只要站在首领旁边就永久强化，
+## 玩家永远不知道该先打谁。改成每 7 秒结算一次，读得出来是"它又吼了一次"。
+func _empower_aura() -> void:
+	var radius := float(EnemyData.BOSS_AURA_RADIUS)
+	var count := 0
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e == null or not is_instance_valid(e) or e == self:
 			continue
-		if t.global_position.distance_to(global_position) > radius:
+		if e.global_position.distance_to(global_position) > radius:
 			continue
-		t.suppress(float(EnemyData.BOSS_PULSE_TIME))
+		if e.apply_empower():
+			count += 1
 	var parent := get_parent()
-	Fx.ring(parent, global_position, Color(0.62, 0.35, 1.0), radius, 0.55)
-	Fx.flash(parent, global_position + Vector3(0.0, 1.6, 0.0), Color(0.72, 0.42, 1.0), 1.8, 0.42)
-	Sound.play("explosion", -8.0)
+	Fx.ring(parent, global_position, Color(0.64, 0.34, 1.0), radius * 0.9, 0.55)
+	Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.7, 0.0), Color(0.72, 0.40, 1.0), 1.6, 0.38)
+	if count > 0:
+		Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 0.6, 0.0),
+			"赐福 x%d" % count, Color(0.82, 0.56, 1.0), false)
+	Sound.play("wave", -10.0)
+
+
+## 被大首领强化：体型 / 生命上限 / 移速一起涨，最多 BOSS_AURA_STACKS 层。
+## 返回是否真的叠上了一层（已经满层 / 正在死亡时返回 false，方便首领统计"这次强化了几只"）。
+func apply_empower() -> bool:
+	if _dying or _empower_stacks >= int(EnemyData.BOSS_AURA_STACKS):
+		return false
+	_empower_stacks += 1
+	# 体型：缩放身体节点而不是整只怪 —— 整只怪缩放会把血条一起拉宽，还会影响死亡缩放的 tween
+	var k := 1.0 + float(EnemyData.EMPOWER_SIZE)
+	if _body != null:
+		_body.scale *= k
+	_body_h *= k
+	if _bar_root != null:
+		_bar_root.position.y *= k
+	# 血量：上限和白送的那部分血一起加（不是只加当前血，否则强化等于治疗）
+	var add := max_hp * float(EnemyData.EMPOWER_HP)
+	max_hp += add
+	hp += add
+	_update_bar()
+	base_speed *= 1.0 + float(EnemyData.EMPOWER_SPEED)
+	_update_tint()
+	Fx.flash(get_parent(), global_position + Vector3(0.0, _body_h * 0.5, 0.0),
+		Color(0.74, 0.44, 1.0), 0.9, 0.22)
+	return true
 
 
 ## 半血：召唤援军；大首领额外狂暴
@@ -1168,6 +1225,8 @@ func _process(delta: float) -> void:
 		_animate_wake(delta)
 	if not GameState.running or _dying:
 		return
+	# 迷雾进出：只改显隐与不可选中，移动 / 技能照常（雾里的怪还在往家里走）
+	_tick_fog(delta)
 	# 被雪人王的滚雪球卷着：收在球里，等球炸开再继续走
 	if _rolled:
 		return
@@ -1336,7 +1395,13 @@ func _process(delta: float) -> void:
 func _update_swim_state() -> void:
 	if not icebreak and not underwater:
 		return
-	var now := _swim_from >= 0 and path_idx >= _swim_from and path_idx <= _swim_to
+	# 水面段的最后一格还是水：再多「游」一格跨到岸上，
+	# 身体浮出水面的那一刻正好站在岸格里 —— 否则它在最后一格水面就冒头，
+	# 玩家看到的是「先露出来，再走一步才算上岸」，集火时机也会早一格。
+	var end_idx := _swim_to
+	if _swim_to + 1 < path_world.size():
+		end_idx = _swim_to + 1
+	var now := _swim_from >= 0 and path_idx >= _swim_from and path_idx <= end_idx
 	if now == _swimming:
 		return
 	if now:
@@ -1349,6 +1414,10 @@ func _update_swim_state() -> void:
 ## 所以用「碎冰序列帧 + 一圈白冰碴冲击环 + 原地留一个深色冰洞」来表现。
 func _start_swim() -> void:
 	_swimming = true
+	# 血条跟着一起沉下去：它要是还飘在冰面上，等于把「水下那只走到哪了」直接报出来，
+	# 和「水下不可锁定」自相矛盾。定位改成波纹圈 + 冰下暗影，看得见但打不到。
+	if _bar_root != null:
+		_bar_root.visible = false
 	# 沉到冰面以下：头顶也得在水面下，否则俯视角看就是「站在冰上滑」。
 	# 0.25 是余量，保证身体顶端低于冰面（冰面在脚下 +ICE_LIFT）。
 	_swim_sink = _body_h + 0.25
@@ -1387,6 +1456,9 @@ func _start_swim() -> void:
 ## 爬上对岸：溅一下水，身体重新站直
 func _end_swim() -> void:
 	_swimming = false
+	# 上岸：血条跟着浮出冰面（隐身怪本来就该藏血条，这里要尊重它自己的状态）
+	if _bar_root != null:
+		_bar_root.visible = not _cloaked
 	if _wake != null:
 		_wake.visible = false
 	if _swim_shadow != null:
@@ -1639,7 +1711,9 @@ func _shield_hit_fx(element: String, dmg: float) -> void:
 ## 所以这里不能只是 void —— 但所有老调用点忽略返回值也完全兼容。
 func take_damage(amount: float, crit: bool = false, show_number: bool = true,
 		element: String = "") -> bool:
-	if _dying or _rolled:
+	# 潜在冰下的碎冰者 / 霜崽、和大首领迷雾里的敌人：不光锁不上，溅射、链式、持续伤害也一律免掉 ——
+	# 「打不到」和「打得到但伤害为 0」在玩家眼里是两回事，这里必须是前者。
+	if _dying or _rolled or _swimming or _in_fog:
 		return false
 	# 破甲先扣护甲，易伤再放大伤害：两个都只影响「这一次命中之后」的攻击
 	var eff_armor := maxf(armor - _armor_break, 0.0)
@@ -1683,7 +1757,7 @@ func take_damage(amount: float, crit: bool = false, show_number: bool = true,
 
 ## 无视护甲的真实伤害（中毒的结算入口）：护甲只挡「被打」的部分，挡不住毒性
 func _take_raw(amount: float) -> void:
-	if _dying:
+	if _dying or _swimming or _in_fog:
 		return
 	hp -= amount
 	_update_bar()
@@ -1692,6 +1766,9 @@ func _take_raw(amount: float) -> void:
 
 
 func apply_slow(factor: float, time: float) -> void:
+	# 冰下打不到，自然也挂不上减速：不然波纹圈里的暗影会莫名其妙变蓝
+	if _dying or _swimming or _in_fog:
+		return
 	# 首领的减速抗性：一次减速最多只能削到 slow_cap，冰塔不能把它冻成不动靶子
 	factor = minf(factor, slow_cap)
 	# 直接减速的统一上限：多层减速之间是「取最强」，再套一层 50% 的硬顶。
@@ -1715,7 +1792,7 @@ func speed_mul() -> float:
 ## 例：冰塔 -22%（slow_factor 0.78）+ 泥潭 -16%（slow_extra 0.84）→ 实际 0.655 倍速。
 ## 走的是独立乘区，所以不会被 apply_slow 的「取更强」逻辑吞掉。
 func apply_extra_slow(factor: float, time: float) -> void:
-	if _dying:
+	if _dying or _in_fog:
 		return
 	var f := clampf(factor, 0.0, 0.9)
 	slow_extra = minf(slow_extra, 1.0 - f)
@@ -1740,7 +1817,7 @@ func is_shocked() -> bool:
 
 ## 闪电塔命中时挂上感电标记
 func apply_shock(duration: float) -> void:
-	if _dying:
+	if _dying or _swimming or _in_fog:
 		return
 	_shock_timer = maxf(_shock_timer, duration)
 	_update_tint()
@@ -1775,7 +1852,7 @@ func _heal_aura() -> void:
 
 ## 燃烧：喷火塔施加的持续伤害
 func apply_dot(dps: float, duration: float) -> void:
-	if _dying:
+	if _dying or _swimming or _in_fog:
 		return
 	_dot_dps = maxf(_dot_dps, dps)
 	_dot_timer = maxf(_dot_timer, duration)
@@ -1785,7 +1862,7 @@ func apply_dot(dps: float, duration: float) -> void:
 
 ## 中毒（强化卡「淬毒弹头」）：每秒伤害，**无视护甲**
 func apply_poison(dps: float, duration: float) -> void:
-	if _dying:
+	if _dying or _swimming or _in_fog:
 		return
 	_poison_dps = maxf(_poison_dps, dps)
 	_poison_timer = maxf(_poison_timer, duration)
@@ -1795,7 +1872,7 @@ func apply_poison(dps: float, duration: float) -> void:
 
 ## 流血（强化卡「放血锋刃」）：每秒伤害，吃护甲减免，但基础值更高
 func apply_bleed(dps: float, duration: float) -> void:
-	if _dying:
+	if _dying or _swimming or _in_fog:
 		return
 	_bleed_dps = maxf(_bleed_dps, dps)
 	_bleed_timer = maxf(_bleed_timer, duration)
@@ -1814,7 +1891,7 @@ func is_bleeding() -> bool:
 ## 破甲（强化卡「破甲弹头」）：临时削掉一部分护甲，对护盾怪 / 重甲收益最大。
 ## 用 maxf 而不是累加 —— 同一批塔互相刷新，不该因为射速高就无限叠。
 func apply_armor_break(amount: float, duration: float) -> void:
-	if _dying:
+	if _dying or _in_fog:
 		return
 	_armor_break = maxf(_armor_break, amount)
 	_armor_break_timer = maxf(_armor_break_timer, duration)
@@ -1822,15 +1899,45 @@ func apply_armor_break(amount: float, duration: float) -> void:
 
 ## 易伤（强化卡「易伤标记」）：受到的所有伤害提高，同样取最大值不叠加
 func apply_vuln(amount: float, duration: float) -> void:
-	if _dying:
+	if _dying or _in_fog:
 		return
 	_vuln = maxf(_vuln, amount)
 	_vuln_timer = maxf(_vuln_timer, duration)
 
 
-## 塔锁定目标时判断：隐身怪在隐身阶段、被雪球卷着的怪都不可被直接锁定
+## 塔锁定目标时判断：隐身怪的隐身阶段、被雪球卷着的怪、**沉在冰下游过去的**碎冰者 / 霜崽，
+## 以及**站在大首领迷雾里**的敌人，都不可被直接锁定。
+## 冰面不透明，水下这只只能靠冰面上的波纹圈 / 冰下暗影读位置；
+## 雾里的则彻底看不见 —— 只有当它走出雾、`_in_fog` 翻回 false 才重新进入可选目标列表。
 func is_hidden() -> bool:
-	return (cloak and _cloaked) or _rolled
+	return (cloak and _cloaked) or _rolled or _swimming or _in_fog
+
+
+## 迷雾进出检测：每 FOG_CHECK_INTERVAL 秒查一次团雾，状态变化时才改显隐
+const FOG_CHECK_INTERVAL := 0.12
+
+func _tick_fog(delta: float) -> void:
+	_fog_check -= delta
+	if _fog_check > 0.0:
+		return
+	_fog_check = FOG_CHECK_INTERVAL
+	var inside := false
+	for f in get_tree().get_nodes_in_group("fog"):
+		if f == null or not is_instance_valid(f):
+			continue
+		if f.contains(global_position):
+			inside = true
+			break
+	if inside == _in_fog:
+		return
+	_in_fog = inside
+	_refresh_visibility()
+
+
+## 迷雾 / 滚雪球都把整只怪藏起来：**身体 + 血条 + 首领标记一起消失**。
+## 只藏身体留一根血条，等于把位置直接报给玩家，「看不见」就白做了。
+func _refresh_visibility() -> void:
+	visible = not (_rolled or _in_fog)
 
 
 ## 被雪人王的滚雪球卷进球里：整只怪收起来，等雪球炸开再放出来
@@ -1838,7 +1945,7 @@ func become_rolled() -> void:
 	if _rolled or _dying:
 		return
 	_rolled = true
-	visible = false
+	_refresh_visibility()
 
 
 ## 雪球炸开：显形、落到落点，从「剩余路点」里最近的一个继续走
@@ -1846,7 +1953,7 @@ func release_rolled(pos: Vector3) -> void:
 	if not _rolled:
 		return
 	_rolled = false
-	visible = true
+	_refresh_visibility()
 	global_position = pos
 	if path_world.is_empty():
 		return
@@ -1889,6 +1996,11 @@ func _update_tint() -> void:
 		_mat.albedo_color = Color(0.62, 0.92, 0.42)
 		_mat.emission = Color(0.40, 0.95, 0.30)
 		_mat.emission_energy_multiplier = 0.60
+	elif _empower_stacks > 0:
+		# 虚空赐福：偏紫的常亮，和第 3 层明显变大的体型一起提示「这只被首领强化过」
+		_mat.albedo_color = Color(0.88, 0.70, 1.0)
+		_mat.emission = Color(0.62, 0.30, 1.0)
+		_mat.emission_energy_multiplier = 0.55 + 0.15 * float(_empower_stacks)
 	else:
 		var d: Dictionary = DATA[kind]
 		_mat.albedo_color = _tint_base

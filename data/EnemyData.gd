@@ -7,12 +7,13 @@ enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, M
 ## ---------------------------------------------------------------- 首领专属技能
 ## 技能逻辑在 Enemy._tick_boss_skill() 里，这里只管数值 —— 想调强度只改下面这些常量。
 
-## 小首领「潮主」· 战吼：每 WARCRY_INTERVAL 秒，给半径内的小怪 +WARCRY_HASTE 移速，
+## 小首领「裂角斧手」· 战吼：每 WARCRY_INTERVAL 秒，给半径内的**所有友军** +WARCRY_HASTE 移速，
 ## 持续 WARCRY_TIME 秒。配合重甲护卫一起冲锋，逼玩家先处理首领。
+## 不再跳过首领：战吼对同行的大首领也生效（加速本身取最强、不叠乘，不会滚雪球）。
 const WARCRY_INTERVAL := 8.0
 const WARCRY_RADIUS := 7.0
-const WARCRY_HASTE := 0.30
-const WARCRY_TIME := 3.0
+const WARCRY_HASTE := 0.35
+const WARCRY_TIME := 3.5
 
 ## 半血触发（一次性）：血量首次跌到 SUMMON_HP_RATIO 时召唤援军。
 ## 召唤物是小兵，血量按当前波血量成长 × SUMMON_HP_COEF 结算，不会白送奖励上限。
@@ -23,11 +24,24 @@ const BOSS_SUMMON := 3
 ## 霜松「扎根」召唤的霜崽数量（冰原主题：叫来的不是小兵，是跟着它混的霜崽）
 const PINE_SUMMON := 2
 
-## 大首领「终焉之影」· 压制脉冲：每 BOSS_PULSE_INTERVAL 秒，让半径内的塔停火
-## BOSS_PULSE_TIME 秒（塔本身不会被摧毁，只是暂时熄火）。
-const BOSS_PULSE_INTERVAL := 11.0
-const BOSS_PULSE_RADIUS := 7.5
-const BOSS_PULSE_TIME := 1.5
+## 大首领「烬冠祭司」· 迷雾（开波即生效，整波存在，收波消失）：
+## 在道路中段铺 FOG_BANK_COUNT 团雾，站在雾里的敌人**不可锁定、免疫伤害、看不见身影**。
+## 雾的覆盖半径 FOG_RADIUS ≈ 1.7 格；位置按路线比例取，太靠入口等于白送一段无敌路，
+## 太靠家又来不及绕 —— 所以夹在 FOG_RATIO_MIN ~ FOG_RATIO_MAX 之间。
+const FOG_BANK_COUNT := 2
+const FOG_RADIUS := 3.4
+const FOG_RATIO_MIN := 0.38
+const FOG_RATIO_MAX := 0.72
+
+## 大首领 · 虚空赐福：每 BOSS_AURA_INTERVAL 秒，给半径内的友军叠一层强化，
+## 最多 BOSS_AURA_STACKS 层。每层：体型 +EMPOWER_SIZE、生命上限 +EMPOWER_HP（并把这份血补上）、
+## 移速 +EMPOWER_SPEED。强化是**乘法**叠加，所以第 3 层的小兵已经能明显看出"比同类大一圈"。
+const BOSS_AURA_INTERVAL := 7.0
+const BOSS_AURA_RADIUS := 6.5
+const BOSS_AURA_STACKS := 3
+const EMPOWER_SIZE := 0.16
+const EMPOWER_HP := 0.25
+const EMPOWER_SPEED := 0.15
 
 ## 大首领 · 狂暴（半血时一次性）：移速 +BOSS_ENRAGE_HASTE、护甲 +BOSS_ENRAGE_ARMOR。
 const BOSS_ENRAGE_HASTE := 0.35
@@ -92,8 +106,8 @@ const DATA := {
 	Kind.GRUNT: {"name": "小兵", "hp": 62.0, "speed": 2.30, "reward": 8, "color": Color(0.88, 0.38, 0.42), "size": 1.45, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "最基础的敌人，血量较低"},
 	Kind.RUNNER: {"name": "疾行者", "hp": 44.0, "speed": 3.70, "reward": 10, "color": Color(0.95, 0.80, 0.35), "size": 1.20, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "移动迅速，但很脆弱"},
 	Kind.TANK: {"name": "重甲", "hp": 280.0, "speed": 1.40, "reward": 24, "color": Color(0.55, 0.45, 0.85), "size": 1.95, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "高血量，移动缓慢"},
-	Kind.BOSS: {"name": "大首领", "hp": 1900.0, "speed": 1.00, "reward": 260, "color": Color(0.95, 0.20, 0.55), "size": 3.05, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.4, "desc": "终焉大首领：血量极高、护甲减免 15%。技能①压制脉冲：每 11 秒让周围 7.5 内所有塔停火 1.5 秒；技能②狂暴：半血后移速 +35%、护甲 +10% 并召唤 3 只小兵"},
-	Kind.MINI_BOSS: {"name": "小首领", "hp": 620.0, "speed": 1.35, "reward": 80, "color": Color(0.96, 0.50, 0.20), "size": 2.35, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.55, "desc": "小首领：血量厚实，常带重甲冲锋。技能①战吼：每 8 秒给周围小怪 +30% 移速 3 秒；技能②集结：半血时召唤 2 只小兵"},
+	Kind.BOSS: {"name": "烬冠祭司", "hp": 1900.0, "speed": 1.00, "reward": 260, "color": Color(0.95, 0.20, 0.55), "size": 3.05, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.4, "desc": "烬冠祭司：血量极高、护甲减免 15%。开波先铺白雾：站在雾里的敌人不可锁定、免疫伤害、看不见身影；它自己等这一波出一半才出发。技能①虚空赐福：每 7 秒给周围 6.5 内的敌军叠一层强化（体型 +16%、生命上限 +25%、移速 +15%，最多 3 层）；技能②狂暴：半血后移速 +35%、护甲 +10% 并召唤 3 只小兵"},
+	Kind.MINI_BOSS: {"name": "裂角斧手", "hp": 620.0, "speed": 1.35, "reward": 80, "color": Color(0.96, 0.50, 0.20), "size": 2.35, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.55, "desc": "裂角斧手：血量厚实，常带重甲冲锋。技能①战吼：每 8 秒给周围 7 内的所有友军 +35% 移速 3.5 秒；技能②集结：半血时召唤 2 只小兵"},
 	Kind.FLYER: {"name": "飞行怪", "hp": 36.0, "speed": 3.2, "reward": 12, "color": Color(0.65, 0.55, 0.95), "size": 1.15, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "飞行单位，无视地形直线飞向基地"},
 	Kind.SHIELD: {"name": "护盾怪", "hp": 120.0, "speed": 1.8, "reward": 20, "color": Color(0.35, 0.75, 0.90), "size": 1.60, "flying": false, "armor": 0.3, "heal": 0.0, "split": 0, "cloak": false, "desc": "护盾减伤 30%，磨起来很拖时间；奖励比同级怪高"},
 	Kind.HEALER: {"name": "治疗怪", "hp": 90.0, "speed": 1.6, "reward": 15, "color": Color(0.40, 0.90, 0.55), "size": 1.45, "flying": false, "armor": 0.0, "heal": 12.0, "split": 0, "cloak": false, "desc": "持续治疗周围友军"},
@@ -101,13 +115,13 @@ const DATA := {
 	Kind.CLOAK: {"name": "隐身怪", "hp": 40.0, "speed": 2.6, "reward": 13, "color": Color(0.85, 0.85, 0.90), "size": 1.30, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": true, "desc": "隐身，塔无法直接锁定（会被溅射/链式伤害打到）"},
 	# 冰原专属：不沿雪径走，而是砸开冰面横穿冻湖抄近路 —— 冰面上不能建塔，
 	# 所以湖对岸那半圈塔是打不到它的，必须靠湖边的塔补位。
-	Kind.ICEBREAKER: {"name": "碎冰者", "hp": 320.0, "speed": 1.25, "reward": 26, "color": Color(0.21, 0.37, 0.56), "size": 2.00, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "icebreak": true, "desc": "砸开冰面横穿冻湖的巨魔：冰面上不能建塔，湖对岸的火力拦不住它，得靠湖边的塔在它上岸时集火"},
+	Kind.ICEBREAKER: {"name": "碎冰者", "hp": 320.0, "speed": 1.25, "reward": 26, "color": Color(0.21, 0.37, 0.56), "size": 2.00, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "icebreak": true, "desc": "砸开冰面横穿冻湖的巨魔：**潜在冰下时不可锁定、也吃不到任何伤害**，只有爬上对岸那一刻才能打 —— 冰面上不能建塔，所以得靠湖边的塔在它出水的位置集火"},
 	# 冰原专属辅助：自己不打人，只负责给同伴套冰甲。先杀它，或者用喷火塔拆甲。
 	Kind.FROSTWEAVER: {"name": "霜语者", "hp": 150.0, "speed": 1.50, "reward": 22, "color": Color(0.46, 0.86, 0.80), "size": 1.55, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "iceshield": true, "desc": "给周围同伴套冰甲的萨满：冰甲按目标最大生命吸收伤害，火属性打上去破得快 2.6 倍 —— 喷火塔拆甲、其余塔补刀"},
 	# 冰原小怪：外形是程序化 3D 造型（scripts/FrostlingModel.gd），原画只作设计参考。
 	# underwater = 能走水下段，但**自己砸不开冰面** —— 要等碎冰者先把湖凿穿，
 	# 它才跟着冰洞游过去；冰面没通时老老实实沿雪径绕湖。
-	Kind.FROSTLING: {"name": "霜崽", "hp": 52.0, "speed": 2.90, "reward": 11, "color": Color(1.0, 1.0, 1.0), "size": 1.05, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "underwater": true, "desc": "冰原小怪：体型小、跑得快；碎冰者凿穿冰面后，它会跟着从冰洞底下游过去抄近路"},
+	Kind.FROSTLING: {"name": "霜崽", "hp": 52.0, "speed": 2.90, "reward": 11, "color": Color(1.0, 1.0, 1.0), "size": 1.05, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "underwater": true, "desc": "冰原小怪：体型小、跑得快；碎冰者凿穿冰面后，它会跟着从冰洞底下游过去抄近路（水下同样不可锁定、不可受伤，上岸才打得到）"},
 	# 第二张图的压轴 Boss（第 10 波）。外观是**程序化 3D 造型**（scripts/SnowkingModel.gd），
 	# 不是原画精灵：造型刻意改造过（冰晶王冠 / 六棱冰甲 / 胸口冰核 / 单手蓄力雪球），别再把原画贴上去。
 	# 和「大首领」的区别：它不砸塔、不脉冲熄火，而是**往炮塔丢雪球压攻速** ——

@@ -12,6 +12,8 @@ class_name PoisonPool
 
 const MAX_FRAMES := 8
 const FADE_TIME := 0.45
+## 「腐骨之毒」的破甲在离开毒池后还能撑多久（秒）
+const ROT_TIME := 2.0
 
 var radius: float = 1.5
 var dps: float = 15.0
@@ -169,8 +171,11 @@ func _process(delta: float) -> void:
 ## 给范围内的敌人续中毒（只算水平距离：敌人和毒池都在地面上）。
 ## 用 apply_poison 而不是直接扣血 —— 中毒是「无视护甲」的独立乘区，
 ## 这样毒瓶塔对重甲 / 带冰甲的怪才有明确优势，也不会和别的塔的直伤口径混在一起。
+## 遗物「腐骨之毒」（`poison_rot`）另外给池内敌人挂一层破甲：毒自己不吃护甲，
+## 但破掉的甲能让箭塔 / 炮塔这类直伤塔打得更疼，两座毒瓶塔就能给全场铺路。
 func _scan_enemies() -> void:
-	if dps <= 0.0:
+	var rot := float(GameState.buffs.get("poison_rot", 0.0))
+	if dps <= 0.0 and rot <= 0.0:
 		return
 	var r2 := radius * radius
 	var refresh := float(TowerData.POISON_REFRESH)
@@ -181,5 +186,8 @@ func _scan_enemies() -> void:
 		var dz: float = e.global_position.z - global_position.z
 		if dx * dx + dz * dz > r2:
 			continue
-		if e.has_method("apply_poison"):
+		if dps > 0.0 and e.has_method("apply_poison"):
 			e.apply_poison(dps, refresh)
+		if rot > 0.0 and e.has_method("apply_armor_break"):
+			# 每 POISON_TICK 续一次：敌人在池子里就一直被腐蚀，走出去 ROT_TIME 秒后恢复
+			e.apply_armor_break(rot, ROT_TIME)

@@ -4,8 +4,8 @@ extends Node
 
 func test_turret_nodes() -> void:
 	for p in ["res://models/towers/tower_cannon_l3.glb",
-			"res://models/towers/tower_sniper_l3.glb",
-			"res://models/towers/tower_bounce_l2.glb",
+			"res://models/towers/tower_poison_l3.glb",
+			"res://models/towers/tower_flame_l2.glb",
 			"res://models/towers/tower_arrow_l1.glb"]:
 		var ps := load(p) as PackedScene
 		if ps == null:

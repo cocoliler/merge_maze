@@ -28,6 +28,10 @@ const POOL := [
 	{"id": "break", "name": "破甲弹头", "desc": "命中的敌人护甲 -26%，持续 3 秒（克制重甲 / 护盾怪）", "unique": false},
 	{"id": "vuln", "name": "易伤标记", "desc": "命中的敌人受到伤害 +10%，持续 3 秒", "unique": false},
 	{"id": "exec", "name": "处决协议", "desc": "对生命低于 35% 的敌人伤害 +35%", "unique": false},
+	# ---- 毒瓶塔（毒瓶塔专属遗物：只对它自己的毒池 / 毒伤生效）
+	{"id": "venom_mastery", "name": "淬毒工坊", "desc": "毒瓶塔毒伤 +35%（砸出的毒池每秒伤害一起提升）", "unique": false},
+	{"id": "venom_pool", "name": "漫流毒沼", "desc": "毒池半径 +0.8、停留时间 +1.5 秒", "unique": false},
+	{"id": "venom_rot", "name": "腐骨之毒", "desc": "毒池里的敌人护甲 -18%（离开毒池 2 秒后恢复）", "unique": false},
 	# ---- 触发类 / 运营类
 	{"id": "blast", "name": "连锁爆破", "desc": "敌人死亡时爆炸：对半径 2.4 内的敌人造成其自身最大生命 12% 的伤害", "unique": false},
 	{"id": "night", "name": "守夜人", "desc": "每波结束回复 1 点生命（不超过 20）", "unique": false},

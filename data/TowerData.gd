@@ -2,7 +2,10 @@ class_name TowerData
 ## 防御塔数值配置（外置数据文件）。调整造价/伤害/射程/描述只改这里。
 ## 注意：Kind 枚举顺序需与 Tower.gd 中的 enum 保持完全一致。
 
-enum Kind { ARROW, CANNON, FROST, SNIPER, TESLA, FLAME, BOUNCE, POISON }
+## 狙击塔 / 弹射塔已下线（2026-11-27）：狙击塔的「超远单体」被炮塔+闪电塔盖住，
+## 弹射塔的「弹跳」和闪电塔的链式几乎重合，两座塔在实战里只是多两个按钮、多两条变异支线。
+## 枚举直接删掉这两个值 —— 塔类型没有任何持久化（存档只存波数），改枚举不会撞老数据。
+enum Kind { ARROW, CANNON, FROST, TESLA, FLAME, POISON }
 
 const MAX_LEVEL := 3          # 最高等级：满级后可以「变异」（见 MUTATIONS）
 
@@ -33,9 +36,7 @@ const UNLOCK := {
 	Kind.FROST: 3,
 	Kind.FLAME: 4,
 	Kind.TESLA: 5,
-	Kind.SNIPER: 6,
-	Kind.BOUNCE: 7,
-	Kind.POISON: 8,
+	Kind.POISON: 6,
 }
 
 ## 溅射伤害衰减：爆炸半径内「非直接命中目标」只吃该比例的伤害。
@@ -68,7 +69,8 @@ const MUD_SLOW := 0.16               # 泥潭内的减速比例
 ## 最小给 POISON_POOL_MIN_R 兜底，免得单发溅射被削到 0 时毒池变成一个点。
 const POISON_POOL_MIN_R := 1.5
 const POISON_POOL_TIME := 4.2        # 毒池停留时间（秒）
-const POISON_REFRESH := 0.65         # 每次给圈内敌人续的中毒时长：走出毒池这么久后才停
+const POISON_REFRESH := 0.50         # 每次给圈内敌人续的中毒时长：走出毒池这么久后才停
+                                     # （0.65 → 0.50：后续毒的尾巴也一起缩短，别让敌人跑出毒池还在掉血）
 const POISON_TICK := 0.25            # 毒池扫描敌人的间隔
 
 ## 变异（Mutation）：塔升到满级（MAX_LEVEL）后，从 3 个方向里选一个，
@@ -142,26 +144,6 @@ const MUTATIONS := {
 			"tint": Color(0.40, 0.70, 1.0),
 		},
 	],
-	Kind.SNIPER: [
-		{
-			"id": "sniper_death", "name": "死兆",
-			"desc": "伤害 +35%，暴击率 +18%\n专点首领和重甲",
-			"mods": {"dmg_mul": 1.35, "crit_add": 0.18},
-			"tint": Color(1.0, 0.55, 0.55),
-		},
-		{
-			"id": "sniper_rapid", "name": "速射狙",
-			"desc": "攻速 +50%，单发伤害 -25%\n牺牲单发换取持续压制",
-			"mods": {"rate_mul": 1.5, "dmg_mul": 0.75},
-			"tint": Color(1.0, 0.85, 0.55),
-		},
-		{
-			"id": "sniper_scope", "name": "鹰眼",
-			"desc": "射程 +25%，伤害 +12%\n从地图另一头点杀",
-			"mods": {"range_mul": 1.25, "dmg_mul": 1.12},
-			"tint": Color(0.95, 0.95, 0.70),
-		},
-	],
 	Kind.TESLA: [
 		{
 			"id": "tesla_storm", "name": "雷暴",
@@ -202,26 +184,6 @@ const MUTATIONS := {
 			"tint": Color(1.0, 0.90, 0.45),
 		},
 	],
-	Kind.BOUNCE: [
-		{
-			"id": "bounce_ricochet", "name": "跳弹",
-			"desc": "弹射目标 +2\n一颗子弹扫过整排敌人",
-			"mods": {"chain_add": 2},
-			"tint": Color(0.85, 1.0, 0.55),
-		},
-		{
-			"id": "bounce_heavy", "name": "钝击",
-			"desc": "伤害 +35%，弹射目标 -1\n少弹一次，但每次更重",
-			"mods": {"dmg_mul": 1.35, "chain_add": -1},
-			"tint": Color(1.0, 0.90, 0.55),
-		},
-		{
-			"id": "bounce_scatter", "name": "散射",
-			"desc": "攻速 +30%，伤害 -8%，弹射 -1\n用频率弥补单发",
-			"mods": {"rate_mul": 1.3, "dmg_mul": 0.92, "chain_add": -1},
-			"tint": Color(1.0, 0.85, 0.60),
-		},
-	],
 	Kind.POISON: [
 		{
 			"id": "poison_plague", "name": "瘟疫",
@@ -248,10 +210,8 @@ const KIND_TINT := {
 	Kind.ARROW: Color(1.0, 1.0, 1.0),
 	Kind.CANNON: Color(1.0, 0.84, 0.60),
 	Kind.FROST: Color(0.58, 0.76, 1.0),
-	Kind.SNIPER: Color(0.95, 0.90, 0.45),
 	Kind.TESLA: Color(0.62, 0.52, 1.0),
 	Kind.FLAME: Color(1.0, 0.55, 0.30),
-	Kind.BOUNCE: Color(1.0, 0.95, 0.45),
 	Kind.POISON: Color(0.62, 0.95, 0.40),
 }
 
@@ -276,11 +236,6 @@ const DATA := {
 		"bullet": 20.0, "beam": true,
 		"desc": "持续冰冻射线：锁定一个敌人一直照射，按原攻速结算伤害并挂减速；被它冻住的敌人更怕喷火塔"
 	},
-	Kind.SNIPER: {
-		"name": "狙击塔", "cost": 120, "dmg": 112.0, "rate": 0.30, "range": 10.8,
-		"splash": 0.0, "slow": 0.0, "chain": 0, "color": Color(0.95, 0.90, 0.45),
-		"bullet": 34.0, "desc": "超远单体，一击重伤"
-	},
 	Kind.TESLA: {
 		"name": "闪电塔", "cost": 100, "dmg": 19.0, "rate": 0.85, "range": 6.6,
 		"splash": 3.5, "slow": 0.0, "chain": 4, "color": Color(0.62, 0.52, 1.0),
@@ -291,16 +246,13 @@ const DATA := {
 		"splash": 0.0, "slow": 0.0, "chain": 0, "dot": 13.0, "color": Color(1.0, 0.55, 0.30),
 		"bullet": 20.0, "desc": "间歇喷火：每 2.5s 喷 1.5s，方向锁定；被烧到的敌人持续灼烧"
 	},
-	Kind.BOUNCE: {
-		"name": "弹射塔", "cost": 75, "dmg": 16.0, "rate": 1.0, "range": 6.2,
-		"splash": 0.0, "slow": 0.0, "chain": 2, "color": Color(1.0, 0.95, 0.45),
-		"bullet": 30.0, "desc": "子弹在敌人间弹射"
-	},
 	# 毒瓶塔：伤害不高，靠「砸出来的毒池」持续掉血。dot 就是毒池的每秒伤害
 	# （Splash 同时决定毒池半径）。毒伤无视护甲，打重甲 / 冰甲单位比直伤塔稳。
+	# 这轮整体下调约 25%：毒是**无视护甲**的独立乘区，15 dps 叠上 4.2 秒毒池 + 0.65 秒留存，
+	# 实际单位时间输出盖过了同价位直伤塔（尤其对重甲 / 首领），塔位一铺满就变成「等毒跳完」。
 	Kind.POISON: {
-		"name": "毒瓶塔", "cost": 95, "dmg": 12.0, "rate": 0.70, "range": 6.6,
-		"splash": 1.5, "slow": 0.0, "chain": 0, "dot": 15.0, "color": Color(0.62, 0.95, 0.40),
+		"name": "毒瓶塔", "cost": 95, "dmg": 9.0, "rate": 0.70, "range": 6.6,
+		"splash": 1.5, "slow": 0.0, "chain": 0, "dot": 11.0, "color": Color(0.62, 0.95, 0.40),
 		"bullet": 15.0,
 		"desc": "抛出毒瓶：落点砸伤并溅射，地上留下一滩毒液，站在里面的敌人持续中毒（无视护甲）"
 	},

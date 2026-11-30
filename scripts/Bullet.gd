@@ -435,7 +435,10 @@ static func shock_blast(parent: Node, center, dmg: float, crit: bool) -> void:
 
 ## 命中的附带效果：灼烧、感电，加上所有攻击共用的「减速 + 弹药词条」
 func _apply_effects(e) -> void:
-	if dot > 0.0:
+	# 只有喷火塔的 dot 是「灼烧」；毒瓶塔的 dot field 是**毒池每秒伤害**（见 Tower._recalc），
+	# 在 _spawn_poison 里用掉。以前这里不区分，毒瓶每命中一次还会额外挂一层和毒池同值的灼烧 ——
+	# 等于毒池之外白送一条 DoT，这是毒瓶塔总伤害偏高的主要原因之一。
+	if dot > 0.0 and src_kind == TowerData.Kind.FLAME:
 		e.apply_dot(dot, 2.0)
 	# 闪电塔：链式闪电的每一跳都会给目标挂感电，等喷火塔来引爆
 	if src_kind == TowerData.Kind.TESLA and e.has_method("apply_shock"):
@@ -546,8 +549,11 @@ func _spawn_poison(pos: Vector3) -> void:
 	var pool := PoisonPool.new()
 	pool.name = "PoisonPool"
 	parent.add_child(pool)
-	# 毒池半径直接跟这发子弹的溅射走：升级 / 变异 / 卡牌让它变大时会一起变大
-	pool.setup(at, maxf(splash, float(TowerData.POISON_POOL_MIN_R)), dot)
+	# 毒池半径直接跟这发子弹的溅射走：升级 / 变异 / 卡牌让它变大时会一起变大；
+	# 遗物「漫流毒沼」再额外补一圈半径和时间（都只加在毒池上，不影响子弹本身）。
+	var pool_r := maxf(splash, float(TowerData.POISON_POOL_MIN_R)) + float(GameState.buffs.get("poison_pool_r", 0.0))
+	var pool_t := float(TowerData.POISON_POOL_TIME) + float(GameState.buffs.get("poison_pool_time", 0.0))
+	pool.setup(at, pool_r, dot, pool_t)
 	Fx.flash(parent, pos, Color(0.55, 1.0, 0.32), 0.65, 0.20)
 	Fx.ring(parent, at, Color(0.42, 0.98, 0.28), maxf(splash, 1.4), 0.34)
 

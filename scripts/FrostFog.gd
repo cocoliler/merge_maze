@@ -157,6 +157,12 @@ func _process(delta: float) -> void:
 
 
 ## 圆盘网格（所有冰雾塔共用一份）
+## 迷雾（FogBank）也复用它：软边 + 顶点 alpha 的形状语言在两种雾上是通用的，
+## 所以留一个公开入口，别让别处再抄一份网格代码。
+static func soft_disc_mesh() -> ArrayMesh:
+	return _disc_mesh()
+
+
 static func _disc_mesh() -> ArrayMesh:
 	if _disc != null:
 		return _disc

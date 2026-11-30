@@ -1,9 +1,10 @@
 extends Node3D
 class_name Tower
-## 防御塔：7 种类型 × 3 个等级；满级（Lv.3）后从 3 个「变异」方向里选一个，决定最终形态。
+## 防御塔：6 种类型 × 3 个等级；满级（Lv.3）后从 3 个「变异」方向里选一个，决定最终形态。
 ## 升级只走金币路线（不提供塔对塔的合成）。
+## 狙击塔 / 弹射塔已下线（见 TowerData.Kind 的说明），枚举顺序要与 TowerData 保持一致。
 
-enum Kind { ARROW, CANNON, FROST, SNIPER, TESLA, FLAME, BOUNCE, POISON }
+enum Kind { ARROW, CANNON, FROST, TESLA, FLAME, POISON }
 
 enum Priority { FRONT, STRONG, WEAK, CLOSE }
 const PRIORITY_NAMES := ["最前", "最血多", "最血少", "最近"]
@@ -33,10 +34,8 @@ const MUZZLE_RATIO := {
 	Kind.ARROW: 0.97,
 	Kind.CANNON: 0.72,
 	Kind.FROST: 0.90,
-	Kind.SNIPER: 0.84,
 	Kind.TESLA: 0.92,
 	Kind.FLAME: 0.90,
-	Kind.BOUNCE: 0.86,
 	# 毒瓶塔的出手点是坩埚口（比塔身矮一截），瓶子从这里抛出去才对得上
 	Kind.POISON: 0.62,
 }
@@ -49,7 +48,7 @@ const FLAME_MOUTH_RATIO := 0.19
 ## 箭塔（靶心木屋）、冰塔（冰晶）、电塔（电球）是全向的，不需要转向；
 ## 火塔的塔顶是一整只火龙，必须转身才能对着敌人喷火，所以也算瞄准塔。
 ## 毒瓶塔的 Turret 是「炼金师举着瓶子的那条手臂」，转起来像在瞄着往哪扔。
-const AIMING := [Kind.CANNON, Kind.SNIPER, Kind.BOUNCE, Kind.FLAME, Kind.POISON]
+const AIMING := [Kind.CANNON, Kind.FLAME, Kind.POISON]
 
 ## 转向速度：越大越快；14 大约 0.25 秒转 90°，看起来有份量又不拖沓
 const AIM_TURN := 14.0
@@ -127,7 +126,8 @@ var priority: int = Priority.FRONT
 var mutation: String = ""     # 变异 id；空串表示还没变异
 var crit_bonus: float = 0.0   # 变异带来的塔级暴击加成（叠加在全局 crit 上）
 
-## 被大首领「压制脉冲」命中的剩余时间：压制期间冷却照常走完，但不开火（塔不会被摧毁）
+## 被首领「压制类」技能命中的剩余时间：压制期间冷却照常走完，但不开火（塔不会被摧毁）。
+## 目前没有首领在用这套接口（大首领改成了迷雾 + 虚空赐福），保留给以后"让塔熄火"的技能。
 var suppress_timer: float = 0.0
 
 ## 被雪人王的「雪球」砸中：攻速下降的比例（0 = 正常）与剩余时间。
@@ -569,8 +569,10 @@ func _recalc() -> void:
 	dot = float(d.get("dot", 0.0)) * float(GameState.buffs["damage"])
 	# 毒瓶塔的 dot 就是毒池的每秒伤害，必须跟着等级一起长 ——
 	# 喷火塔的 dot 走的是「灼烧 tick」，一直是 Lv1 数值，两者别混用同一套口径。
+	# 塔专属倍率（buffs["tower_dmg"]，如「淬毒工坊」）也要算进来：它加的是「毒伤」，
+	# 而毒瓶塔的毒伤就是 dot，只乘 damage 会让这张卡对毒池完全无效。
 	if kind == Kind.POISON:
-		dot *= (1.0 + TowerData.LV_DMG_GROWTH * lv)
+		dot *= (1.0 + TowerData.LV_DMG_GROWTH * lv) * (1.0 + kind_bonus)
 	crit_bonus = 0.0
 
 	# 变异：在基础数值结算完之后再乘/加一层，保证卡牌 buff 和变异能叠加
@@ -1302,14 +1304,10 @@ func kind_suffix() -> String:
 			return "cannon"
 		Kind.FROST:
 			return "frost"
-		Kind.SNIPER:
-			return "sniper"
 		Kind.TESLA:
 			return "tesla"
 		Kind.FLAME:
 			return "flame"
-		Kind.BOUNCE:
-			return "bounce"
 		Kind.POISON:
 			return "poison"
 		_:
@@ -1345,7 +1343,7 @@ func _build_pips(col: Color) -> void:
 		_pip_root.add_child(pip)
 
 
-## 被大首领的「压制脉冲」命中：塔在 time 秒内不开火（不摧毁、不降级）。
+## 首领的「压制」：塔在 time 秒内不开火（不摧毁、不降级）。
 ## 冷却会继续走完，压制结束后第一发几乎是立刻打出去的，玩家的感受是「熄火一下」。
 func suppress(time: float) -> void:
 	if suppress_timer <= 0.0:
@@ -1414,8 +1412,9 @@ func synergy_text() -> String:
 func info_text() -> String:
 	var d: Dictionary = DATA[kind]
 	var extra := ""
+	# 同样是 dot，喷火塔是「灼烧」，毒瓶塔是「毒池每秒伤害」—— 面板上不能混着叫
 	if dot > 0.0:
-		extra = "（灼烧 %.0f/s）" % dot
+		extra = ("（毒池 %.0f/s）" if kind == Kind.POISON else "（灼烧 %.0f/s）") % dot
 	var tip := ""
 	var title_name := str(d["name"])
 	if level >= MAX_LEVEL:

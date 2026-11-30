@@ -6,7 +6,7 @@ func _ready() -> void:
 	var ok := true
 	var p5: Array = Waves.plan(5)
 	var p10: Array = Waves.plan(10)
-	# 变异数据完整性：7 种塔必须各有 3 个方向，否则满级后会出现选不满的情况
+	# 变异数据完整性：现役的 6 种塔必须各有 3 个方向，否则满级后会出现选不满的情况
 	var mut_ok := true
 	for k in TowerData.MUTATIONS:
 		if TowerData.MUTATIONS[k].size() != 3:
@@ -34,7 +34,7 @@ func _ready() -> void:
 		ok = false
 	if int(r["max_level"]) != 3 or not bool(r["mutation_ok"]):
 		ok = false
-	if str(r["boss_name_5"]) != "小首领" or str(r["boss_name_10"]) != "大首领" or str(r["boss_name_4"]) != "":
+	if str(r["boss_name_5"]) != "裂角斧手" or str(r["boss_name_10"]) != "烬冠祭司" or str(r["boss_name_4"]) != "":
 		ok = false
 	print("SMOKE RESULT = ", "PASS" if ok else "FAIL")
 	get_tree().quit(0 if ok else 1)

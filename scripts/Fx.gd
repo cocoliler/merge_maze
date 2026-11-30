@@ -4,11 +4,7 @@ class_name Fx
 ## 在 parent 下生成一个膨胀并淡出的光球
 static func flash(parent: Node, pos: Vector3, color: Color, radius: float = 0.5, duration: float = 0.2) -> void:
 	var m := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = radius
-	sm.height = radius * 2.0
-	sm.radial_segments = 12
-	m.mesh = sm
+	m.mesh = _sphere(radius, false)
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.albedo_color = Color(color.r, color.g, color.b, 0.85)
@@ -140,7 +136,7 @@ static func tracer(parent: Node, from: Vector3, to: Vector3, color: Color,
 		return false
 	if not _ribbon(parent, from, to, color, width, duration, alpha, 1.6):
 		return false
-	if glow > 0.0:
+	if glow > 0.0 and quality > 0.6:
 		# 外圈：更宽、更淡、稍短命 —— 中心那道亮线才是主体，外圈只负责「在亮背景里也看得见」
 		_ribbon(parent, from, to, color, glow, duration * 0.95, alpha * 0.34, 0.9)
 	return true
@@ -203,16 +199,13 @@ static func sparks(parent: Node, pos: Vector3, dir: Vector3, color: Color,
 		size: float = 0.18, life: float = 0.16) -> void:
 	if parent == null or count <= 0:
 		return
+	if quality < 1.0:
+		count = maxi(1, int(round(float(count) * quality)))
 	var d := dir.normalized() if dir.length_squared() > 0.000001 else Vector3.UP
 	for i in count:
 		var s := size * randf_range(0.55, 1.25)
-		var sm := SphereMesh.new()
-		sm.radius = s
-		sm.height = s * 2.0
-		sm.radial_segments = 6
-		sm.rings = 3
 		var mi := MeshInstance3D.new()
-		mi.mesh = sm
+		mi.mesh = _sphere(s, true)
 		var mat := StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mat.albedo_color = Color(color.r, color.g, color.b, 0.95)
@@ -237,6 +230,40 @@ static func sparks(parent: Node, pos: Vector3, dir: Vector3, color: Color,
 		tw.tween_property(mi, "scale", Vector3(0.25, 0.25, 0.25), l)
 		tw.tween_property(mat, "albedo_color:a", 0.0, l)
 		tw.chain().tween_callback(mi.queue_free)
+
+
+## 小球的网格缓存。以前每次闪光 / 每颗火星都 new 一个 SphereMesh，
+## 密集交火时每秒要往驱动里塞上百个顶点缓冲（WDDM 上这笔开销会拖慢整个桌面），
+## 这里按「半径 + 段数」缓存一份，特效只 new 节点和材质，几何体全程复用。
+## 半径量化到 0.02，缓存项数不会失控。
+static var _mesh_cache := {}
+
+
+static func _sphere(radius: float, lowpoly: bool) -> SphereMesh:
+	var key := int(round(radius * 50.0)) * 2 + (1 if lowpoly else 0)
+	var m: SphereMesh = _mesh_cache.get(key)
+	if m == null:
+		m = SphereMesh.new()
+		m.radius = radius
+		m.height = radius * 2.0
+		if lowpoly:
+			m.radial_segments = 6
+			m.rings = 3
+		else:
+			m.radial_segments = 12
+		_mesh_cache[key] = m
+	return m
+
+
+static func _torus(radius: float) -> TorusMesh:
+	var key := -int(round(radius * 50.0)) - 1
+	var m: TorusMesh = _mesh_cache.get(key)
+	if m == null:
+		m = TorusMesh.new()
+		m.inner_radius = radius * 0.5
+		m.outer_radius = radius
+		_mesh_cache[key] = m
+	return m
 
 
 static func _cam_pos(parent: Node) -> Vector3:
@@ -301,10 +328,7 @@ static func frost_puff(parent: Node, pos: Vector3, size: float = 1.4,
 ## 水平爆炸环（用于溅射/死亡）
 static func ring(parent: Node, pos: Vector3, color: Color, radius: float = 0.6, duration: float = 0.28) -> void:
 	var m := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = radius * 0.5
-	tm.outer_radius = radius
-	m.mesh = tm
+	m.mesh = _torus(radius)
 	m.rotation_degrees = Vector3(90.0, 0.0, 0.0)
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -360,6 +384,11 @@ static func _meshes(n: Node) -> Array[MeshInstance3D]:
 const MAX_NUMBERS := 14
 const NUM_META := "dmg_num_live"
 
+## 特效密度倍率：1.0 全开，0.5 给弱显卡用（由 Main 的画质自适应写）。
+## 只动「数量」，不动时长和颜色 —— 火星减半、曳光不叠外圈柔光，
+## 观感几乎看不出来，同屏特效节点却少一半。
+static var quality := 1.0
+
 
 ## 重新开始（场景重载）时调用。计数已经跟着 parent 走了，这里只是保留旧调用点。
 static func reset_counters() -> void:
@@ -382,6 +411,10 @@ static func _num_add(parent, d: int) -> void:
 ## 3D 伤害 / 治疗飘字：用 Label3D 始终面向镜头，向上飘并淡出
 static func damage_number(parent: Node, pos: Vector3, text: String, color: Color, crit: bool = false) -> void:
 	if parent == null:
+		return
+	# 最弱的一档直接不飘字：一个飘字 = 一个 Label3D + 字形渲染 + 一个 Tween，
+	# 密集交火时它比任何 3D 模型都贵，先砍它
+	if quality <= 0.4:
 		return
 	if _num_live(parent) >= MAX_NUMBERS:
 		return

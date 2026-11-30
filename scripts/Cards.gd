@@ -80,6 +80,14 @@ static func apply(id: String, main) -> void:
 			GameState.buffs["vuln"] += 0.10
 		"exec":
 			GameState.buffs["execute"] += 0.35
+		# ---- 毒瓶塔专属：毒伤 / 毒池尺寸 / 毒池腐蚀护甲
+		"venom_mastery":
+			_add_tower_dmg(Tower.Kind.POISON, 0.35)
+		"venom_pool":
+			GameState.buffs["poison_pool_r"] += 0.8
+			GameState.buffs["poison_pool_time"] += 1.5
+		"venom_rot":
+			GameState.buffs["poison_rot"] += 0.18
 		# ---- 触发类 / 运营类
 		"blast":
 			GameState.buffs["death_blast"] += 0.12

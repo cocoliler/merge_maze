@@ -14,6 +14,7 @@ config/name="终焉水晶"
 config/description="Last Crystal —— 2.5D 固定路线塔防：守住裂谷最西端的最后一枚晶核。"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+run/max_fps=60
 
 [autoload]
 

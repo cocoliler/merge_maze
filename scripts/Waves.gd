@@ -83,7 +83,7 @@ static func boss_name(wave: int, opts: Dictionary = {}) -> String:
 	return ""
 
 
-## 返回本波要生成的敌人种类列表（已打乱，首领排在最后）。
+## 返回本波要生成的敌人种类列表（已打乱；小首领排在最后，会放雾的大首领插在正中间）。
 ## opts 是**地图级**的开关（MapDefs 里同名标记），目前三个：
 ##   "icebreaker"  本图有冰湖 → 混入会破冰游泳的「碎冰者」。它不沿雪径走，
 ##                 数量不能多：每波最多 4 只，第 3 波起出现。
@@ -147,7 +147,10 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 		if bool(Enemy.DATA[boss_kind].get("entrance_wait", false)):
 			list.push_front(boss_kind)
 		else:
-			list.append(boss_kind)
+			# 会放雾的大首领**不在开波时登场**：插到队列正中，这一波出一半它才从入口出发。
+			# 前半程雾已经铺好了，玩家先被雾里"看不见、打不到"的怪摸一段；
+			# 等它本人上路，再开始给周围的怪叠强化 —— 节奏是「先雾、再首领、最后强化」。
+			list.insert(int(list.size() * 0.5), boss_kind)
 	elif is_mini_boss_wave(n):
 		# 每 5 波：重甲开路 + 小首领（霜渊是霜松）
 		for i in range(clampi(n - 3, 2, 8)):

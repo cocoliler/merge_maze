@@ -39,6 +39,7 @@ const ZOOM_STEP := 1.15     # 每格滚轮缩放倍率
 var grid: GameGrid
 var towers_root: Node3D
 var enemies_root: Node3D
+var fog_root: Node3D
 var ui: GameUI
 
 var hover_cell: Vector2i = Vector2i(-1, -1)
@@ -74,6 +75,72 @@ var _info_hold: float = 0.0        # >0 时暂停 _update_info 覆盖，用于�
 var _pending_unlock_msg: String = ""  # 波次结束后待提示的「新解锁」信息（等卡牌面板关掉再显示）
 var _fullscreen: bool = false
 
+# ---------------------------------------------------------------- 帧率 / 画质自适应
+#
+# 症状：玩到后期「整台电脑都卡」，不只是游戏掉帧。
+# 原因不是逻辑算不过来（实测 _process 只有 5~9ms，16 核只占 1 核），
+# 而是**显卡被喂满了**：敌人与特效越多，每帧的绘制调用越多（实测 700 → 2300），
+# 无上限地满速渲染时，Windows 桌面合成（DWM）会跟着掉帧 —— 于是整机都像卡住。
+# 三层兜底，每层都只动画面，不动任何数值：
+#   1) 帧率上限：有 vsync 时听 vsync，没有也绝不会跑到 400 帧空烧 GPU；
+#   2) 窗口失焦 / 最小化：压到 15 帧，后台不许跟桌面抢显卡；
+#   3) 掉帧就降一档画质（关太阳阴影 = 少一整趟 shadow pass，实测 draw call −31%），
+#      还不够就降 3D 分辨率、缩特效密度 —— 这一档可以手动选（暂停面板 / F3），
+#      选了会存进存档，下次进游戏还是这一档。
+## 前台帧率上限按画质档走。为什么默认只给 60 而不是 144：
+## 「整台电脑像陷入慢动作、什么都动不了」不是帧率不够，而是**显卡队列被喂爆** ——
+## 提交速度长期超过显卡出图速度时，WDDM 的队列会越积越深，桌面合成（DWM）抢不到 GPU，
+## 鼠标、开始菜单、别的窗口一起变成慢动作。帧率上限是唯一能直接掐住提交速度的阀门，
+## 而且它不依赖「fps 掉下去」这个信号：队列很深时 fps 照样报得很高，自适应根本不会触发。
+## 144 → 60 只是把 GPU 负载砍到约 40%，普通显卡就有余量分给桌面了。
+const FPS_CAP_HIGH := 144     # 「高」档：有 vsync 时其实等于刷新率
+const FPS_CAP_MID := 60       # 「中」档（默认）
+const FPS_CAP_LOW := 30       # 「低」档：显卡实在不行的最后一步
+const FPS_CAP_BG := 15        # 失焦 / 最小化时的帧率上限
+const QUALITY_SAMPLE := 2.0   # 画质采样窗口（秒）：太短会被一次卡顿误判
+const QUALITY_WARMUP := 6.0   # 进图后的观察期（秒）：开局加载与首帧着色器编译都会掉帧，别误判
+## 掉帧判据用「相对显示器刷新率的比例」而不是写死 45/58：
+## 144Hz 的机器掉到 100 帧其实已经明显吃力，而 60Hz 的机器 55 帧还算正常。
+const QUALITY_DROP_RATIO := 0.80   # 低于刷新率 80% 就降一档
+const QUALITY_RISE_RATIO := 0.92   # 回到刷新率 92% 以上才开始计「可以升回去」的时长
+const QUALITY_MIN_DROP_FPS := 40.0 # 再低也不能比这个还松：低于 40 帧一律降
+const QUALITY_RISE_WAIT := 12.0 # 要连续快够这么久才升一级：升得慢，才不会「关阴影↔开阴影」反复闪
+const QUALITY_HOLD := 3.0     # 每次升降后的冷却（秒），给渲染器时间稳定下来
+const QUALITY_MAX := 3
+const QUALITY_SCALE := [1.0, 1.0, 0.85, 0.7]   # 各档的 3D 渲染分辨率
+const QUALITY_FX := [1.0, 1.0, 0.6, 0.35]      # 各档的特效密度
+const QUALITY_NAME := ["高", "中", "低"]        # 玩家能选的三个基准档 = 0 / 1 / 2
+
+var _sun: DirectionalLight3D     # 太阳：关它的阴影等于整趟阴影 pass 都不跑
+var _env: Environment            # 低画质要关泛光（glow 是整条全屏后处理链）
+var _stall_hits: int = 0         # 8 秒窗口内的长帧次数
+var _stall_win: float = 0.0
+var _q_base: int = 0         # 玩家选的基准档（0 高 / 1 中 / 2 低），掉帧只在它下面再降一级
+var _q_level: int = 0        # 当前实际档位，范围 [_q_base, _q_base + 1]
+var _q_target: float = 60.0  # 目标帧率 = 显示器刷新率（不超过帧率上限）
+var _q_time: float = 0.0
+var _q_hold: float = 0.0
+var _q_fast: float = 0.0     # 连续「够快」的累计时长（满 QUALITY_RISE_WAIT 才升一级）
+var _q_age: float = 0.0      # 进图后的总时长：开局建场景那几帧必然是低谷，不能算进判断
+var _bg: bool = false        # 当前是不是后台状态
+
+# ---------------------------------------------------------------- 压力自测（--soak）
+#
+# 「玩到途中才卡、卡起来整台电脑都不动」这种问题，手动打一局没法复现也没法等 ——
+# 所以给一个命令行开关：自动满编塔 + 无敌 + 2 倍速 + 从第 20 波起无尽连波，
+# 定时把塔升满，跑够指定秒数后自动退出并打印一份统计。人只要双击脚本、离开电脑、
+# 回来把控制台那几行和 user://perf.log 发出来。
+var _soak_want: float = 0.0      # >0 表示命令行要求跑压力自测（秒）
+var _soak := false
+var _soak_left := 0.0
+var _soak_gap := 0.0             # 下一波的开战延迟
+var _soak_t := 0.0               # 已跑时长
+var _soak_report := 60.0         # 下一次打简报的时间点
+var _soak_upgrade := 120.0       # 下一次「全塔升级」的时间点
+var _soak_frames := 0
+var _soak_worst := 0.0
+var _soak_long := 0
+
 # ---------------------------------------------------------------- 初始化
 
 func _ready() -> void:
@@ -85,6 +152,10 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if str(a).begins_with("--map="):
 			map_id = str(a).substr(6)
+		elif str(a) == "--soak":
+			_soak_want = 600.0
+		elif str(a).begins_with("--soak="):
+			_soak_want = maxf(float(str(a).substr(7)), 10.0)
 	map_id = MapDefs.resolve_id(map_id)
 	MapDefs.pending_id = ""
 	# 切场景时继承上一局的倍速 / 暂停状态没有任何意义，而且会直接卡住新场景
@@ -94,13 +165,22 @@ func _ready() -> void:
 	GameState.reset()
 	GameState.load_save()
 	Fx.reset_counters()
+	# 画质档位是 static 的，重开一局要把上一局降过的档还原，否则新场景一进来就是半分辨率
+	Fx.quality = 1.0
+	get_viewport().scaling_3d_scale = 1.0
 	_last_lives = GameState.lives
 	_fullscreen = DisplayServer.window_get_mode(get_window().get_window_id()) == DisplayServer.WINDOW_MODE_FULLSCREEN
 	process_mode = Node.PROCESS_MODE_ALWAYS   # 暂停时仍可操作相机 / 切换暂停
+	# 显式要 vsync：窗口模式下不少驱动默认不开，队列会越积越深，
+	# 结果就是「游戏帧率看着还行，整个桌面却在慢动作」。工程设置里写不住（等于默认值会被 Godot 删掉），
+	# 所以只能在运行时要一次。
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
+	_apply_fps_cap()
 
 	_build_environment()
 	_build_camera()
 	_build_lights()
+	_init_quality()
 
 	grid = GameGrid.new()
 	grid.name = "Grid"
@@ -120,6 +200,13 @@ func _ready() -> void:
 	enemies_root.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(enemies_root)
 
+	# 大首领的迷雾：单独一棵子树。它和敌人一样只在战斗中跑，
+	# 但**不能**跟着 enemies_root 一起清场（清场时雾要跟着消失，见 _clear_fog）
+	fog_root = Node3D.new()
+	fog_root.name = "Fog"
+	fog_root.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(fog_root)
+
 	_build_hover_marker()
 	_build_range_preview()
 
@@ -127,6 +214,10 @@ func _ready() -> void:
 	ui.name = "UI"
 	add_child(ui)
 	ui.setup(self)
+	ui.update_quality_text(_q_base)
+	_start_perf_log()
+	if _soak_want > 0.0:
+		_start_soak()
 
 	GameState.gold_changed.connect(_on_stat_changed)
 	GameState.lives_changed.connect(_on_lives_changed)
@@ -156,6 +247,221 @@ func _ready() -> void:
 
 
 
+# ---------------------------------------------------------------- 帧率 / 画质
+
+## 窗口失焦 / 最小化时把帧率压到 15：后台照着 400 帧空烧显卡，
+## 桌面合成会被挤掉帧，用户看到的就是「整台电脑都卡」。
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_bg = true
+			_apply_fps_cap()
+			if _q_age > 1.0:
+				_perf_write("[%s] 窗口失焦 -> %d 帧上限" % [
+					Time.get_time_string_from_system(), FPS_CAP_BG], true)
+		NOTIFICATION_WM_WINDOW_FOCUS_IN, NOTIFICATION_APPLICATION_FOCUS_IN:
+			_bg = false
+			_apply_fps_cap()
+			if _q_age > 1.0:
+				_perf_write("[%s] 窗口回前台 -> %d 帧上限" % [
+					Time.get_time_string_from_system(), _fg_cap()], true)
+			# 回到前台立刻重采样：后台的低帧率不能算进画质判断
+			_q_time = 0.0
+			_q_fast = 0.0
+
+
+## 「低」档会在 30 帧封顶、「中」档 60 帧：弱显卡上 144 帧的负载约是 60 帧的 2.5 倍，
+## 而塔防对帧率不敏感 —— 宁可少几十帧，也要把显卡让一点出来给桌面，别把队列喂爆。
+## 注意这里只跟**玩家选的基准档**挂钩，不跟自动降档挂钩：
+## 否则自动降到 2 档后帧率被自己封在 30，永远升不回好看的那一档。
+func _fg_cap() -> int:
+	return [FPS_CAP_HIGH, FPS_CAP_MID, FPS_CAP_LOW][clampi(_q_base, 0, 2)]
+
+
+func _apply_fps_cap() -> void:
+	Engine.max_fps = FPS_CAP_BG if _bg else _fg_cap()
+
+
+## 画质基准档：存档里选过就用存档，没选过就用默认档（见 _guess_quality_base）。
+## 默认档已经是「中」，玩家不用自己翻菜单，也就不会「先卡一盘再去找设置」。
+func _init_quality() -> void:
+	if GameState.quality_preset >= 0:
+		_q_base = clampi(GameState.quality_preset, 0, 2)
+	else:
+		_q_base = _guess_quality_base()
+	_refresh_quality_target()
+	_set_quality(_q_base)
+	_apply_fps_cap()
+
+
+## 目标帧率 = 显示器刷新率，且不超过当前帧率上限（「低」档封顶 60）
+func _refresh_quality_target() -> void:
+	var refresh := DisplayServer.screen_get_refresh_rate()
+	_q_target = clampf(refresh if refresh > 0.0 else 60.0, 30.0, float(_fg_cap()))
+
+
+## 首次进游戏（存档里还没选过画质）的默认档：**中**。
+## 为什么默认不全开：「玩到途中整台电脑都卡」说明默认档已经把显卡喂满了，
+## 而少一趟太阳阴影 pass（实测 draw call −31%）是最划算的第一步 ——
+## 影子是这个俯视角里最不重要的画面元素，先砍它换整机流畅。
+## 想要全开：F3 或暂停面板切「高」，选过一次会记住，不会每局再问。
+## 软件渲染（没有可用显卡驱动）直接给「低」：那种机器上阴影和分辨率都别想。
+func _guess_quality_base() -> int:
+	var dev := RenderingServer.get_video_adapter_name().to_lower()
+	for w in ["microsoft basic", "llvmpipe", "swiftshader", "software"]:
+		if dev.contains(w):
+			print("[Main] 显卡「%s」是软件渲染，画质默认「低」" % dev)
+			return 2
+	return 1
+
+
+## 玩家手动选画质（暂停面板的按钮 / F3）：0 高 / 1 中 / 2 低。
+## 存进存档，下次进游戏直接沿用 —— 这台机器扛不住「高」的话不用每局重设一遍。
+func set_quality_preset(base: int) -> void:
+	_q_base = clampi(base, 0, 2)
+	GameState.quality_preset = _q_base
+	GameState.save_quality()
+	_q_fast = 0.0
+	_refresh_quality_target()
+	_apply_fps_cap()
+	_set_quality(_q_base)
+	if ui != null:
+		ui.update_quality_text(_q_base)
+	var detail: String = ["阴影 + 泛光 + 144 帧", "关太阳阴影 + 60 帧上限（默认）",
+		"关阴影 / 泛光 + 降分辨率 + 缩特效 + 30 帧上限"][_q_base]
+	_flash_info("画质：%s  （F3 切换，会记住）\n%s" % [QUALITY_NAME[_q_base], detail])
+
+
+func cycle_quality_preset() -> void:
+	set_quality_preset((_q_base + 1) % 3)
+
+
+## F4：把当前负载数据弹到信息栏。整台电脑卡的时候按一下，把这几行拍下来就能定位
+## 是「掉在显卡（绘制调用高）」还是「掉在逻辑（帧时间高但绘制调用低）」。
+func _perf_snapshot() -> void:
+	var ms := Performance.get_monitor(Performance.TIME_PROCESS)
+	_flash_info("性能快照\nfps %d / 目标 %d / 逻辑 %.1f ms\n绘制调用 %d，图元 %d\n节点 %d，内存 %.0f MB\n画质 %s（实际档 %d）\n显卡 %s" % [
+		Engine.get_frames_per_second(), int(_q_target), ms * 1000.0,
+		int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+		int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)),
+		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		QUALITY_NAME[_q_base], _q_level,
+		RenderingServer.get_video_adapter_name()])
+	_info_hold = 8.0    # 快照要多停一会儿才看得清
+
+
+## 每 QUALITY_SAMPLE 秒看一次真实帧率，掉下去就降一级画质，稳住了再升回来。
+## 用 Engine.get_frames_per_second() 而不是自己数 delta：Engine.time_scale 是 2 倍速，
+## 拿缩放后的 delta 换算会把帧率算高一倍。
+func _update_quality(delta: float) -> void:
+	if _q_hold > 0.0:
+		_q_hold -= delta
+	_q_age += delta
+	if _q_age < QUALITY_WARMUP:
+		# 建场景、首次编译特效着色器的几帧必然是低谷，这时候判「卡了」会白降一档
+		return
+	_q_time += delta
+	if _q_time < QUALITY_SAMPLE:
+		return
+	# 暂停 / 已结算 / 卡牌遮罩 / 窗口最小化时负载不代表战斗，重新开始采样
+	var idle := get_tree().paused or game_over or _bg \
+		or get_window().mode == Window.MODE_MINIMIZED
+	if idle:
+		_q_time = 0.0
+		_q_fast = 0.0
+		return
+	var fps := Engine.get_frames_per_second()
+	var ceiling := mini(_q_base + 1, QUALITY_MAX)
+	# 下限 40 帧是为了不把「本来就慢一点」当成卡；但显示刷新率只有 30 的机器上
+	# 40 帧永远到不了，所以再夹一道「别超过目标的 95%」，否则会一直卡在降档状态
+	var drop_at := minf(maxf(QUALITY_MIN_DROP_FPS, _q_target * QUALITY_DROP_RATIO), _q_target * 0.95)
+	var rise_at := _q_target * QUALITY_RISE_RATIO
+	_q_time = 0.0
+	if _q_hold > 0.0:
+		return
+	if fps < drop_at and _q_level < ceiling:
+		_q_fast = 0.0
+		_set_quality(_q_level + 1)
+		_q_hold = QUALITY_HOLD
+	elif fps >= rise_at and _q_level > _q_base:
+		# 升画质要「连续快够 QUALITY_RISE_WAIT 秒」：降是为了救急，升是为了好看，
+		# 两者不对称才不会出现「关阴影 → 快到 60 → 开阴影 → 又掉到 40」的鬼畜循环。
+		_q_fast += QUALITY_SAMPLE
+		if _q_fast >= QUALITY_RISE_WAIT:
+			_q_fast = 0.0
+			_set_quality(_q_level - 1)
+			_q_hold = QUALITY_HOLD
+	else:
+		_q_fast = 0.0
+
+
+## 画质档位（只影响画面，不改任何数值）：
+##   0 全开 / 1 关太阳阴影（少一整趟 shadow pass，实测 draw call −31%）
+##   / 2 3D 分辨率 0.85 + 特效 0.6 / 3 0.7 + 特效 0.35（连伤害飘字都关掉）
+func _set_quality(level: int) -> void:
+	# 只在「玩家选的基准档」和「比它再低一档」之间浮动：玩家手动选了低，
+	# 自动逻辑就不会擅自从最低档跳回全开
+	level = clampi(level, _q_base, mini(_q_base + 1, QUALITY_MAX))
+	if level == _q_level:
+		return
+	_q_level = level
+	if _sun != null and is_instance_valid(_sun):
+		_sun.shadow_enabled = level < 1
+	# 泛光是一条全屏后处理链（降采样 → 模糊 → 合成），在最弱的两档一起关掉
+	if _env != null:
+		_env.glow_enabled = level < 2
+	var vp := get_viewport()
+	if vp != null:
+		vp.scaling_3d_scale = float(QUALITY_SCALE[level])
+	Fx.quality = float(QUALITY_FX[level])
+	print("[Main] 画质档位 -> %d（基准 %d，fps=%d）" % [level, _q_base, Engine.get_frames_per_second()])
+	_perf_write("[%s] 画质档 -> %d（基准 %d，fps %d，阴影 %s，泛光 %s）" % [
+		Time.get_time_string_from_system(), level, _q_base, Engine.get_frames_per_second(),
+		"开" if level < 1 else "关", "开" if level < 2 else "关"], true)
+
+
+## 「整台电脑慢动作、什么都按不动」的现场兜底。
+## 判据是**真实长帧**（≥0.4 秒），不是平均帧率 —— 队列积压时平均帧率可能还很漂亮，
+## 真正能感觉到的只有「画面一顿一顿、鼠标拖不动」。12 秒内出现 3 次就认为扛不住，
+## 直接把画质踩到最低、帧率封 30 并**写进存档**（下次进游戏就是低档，不用再卡一遍）。
+## delta 要除掉 time_scale：2 倍速时 0.2 秒的真实卡顿会被放大成 0.4，会误判。
+## 前 12 秒不判：首次使用的着色器编译本来就是几百毫秒的长帧，别把它当成机器不行。
+const STALL_MS := 0.4
+const STALL_HITS := 3
+const STALL_WINDOW := 12.0
+const STALL_ARM_AGE := 12.0
+
+
+func _watch_stall(delta: float) -> void:
+	if _stall_win > 0.0:
+		_stall_win -= delta
+	else:
+		_stall_hits = 0
+	if delta < STALL_MS or _q_age < STALL_ARM_AGE or _bg:
+		return
+	_stall_hits += 1
+	_stall_win = STALL_WINDOW
+	if _stall_hits < STALL_HITS:
+		return
+	_stall_hits = 0
+	_stall_win = 0.0
+	_emergency_quality()
+
+
+func _emergency_quality() -> void:
+	if _q_base >= 2 and _q_level >= 3:
+		return
+	if _soak:
+		# 自测要保持固定负载，别自己降档把问题掩盖掉；只记一笔
+		print("[Soak] 出现连续长帧（>0.4s），自测模式不自动降档")
+		return
+	print("[Main] 检测到连续长帧（>0.4s），画质降到最低、帧率封 %d" % FPS_CAP_LOW)
+	set_quality_preset(2)
+	_set_quality(QUALITY_MAX)
+	_flash_info("检测到严重卡顿：已切到「低」画质 + %d 帧上限\n设置已记住（F3 可改回）" % FPS_CAP_LOW)
+
+
 func _on_stat_changed(_v: int) -> void:
 	if ui != null:
 		ui.refresh()
@@ -163,6 +469,7 @@ func _on_stat_changed(_v: int) -> void:
 
 func _build_environment() -> void:
 	var env := Environment.new()
+	_env = env
 
 	# 可选天空贴图：res://textures/sky.png（等距柱状投影 / Equirectangular 全景图）
 	var sky_tex := TextureLib.get_texture("sky")
@@ -265,6 +572,7 @@ func _build_lights() -> void:
 	sun.light_color = MapDefs.get_map(map_id).get("env", {}).get("sun", Color(1.0, 0.97, 0.92))
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 60.0
+	_sun = sun      # 画质自适应要能关它的阴影
 
 	var fill := DirectionalLight3D.new()
 	fill.name = "Fill"
@@ -272,6 +580,197 @@ func _build_lights() -> void:
 	fill.rotation_degrees = Vector3(-35.0, -140.0, 0.0)
 	fill.light_energy = 0.35
 	fill.light_color = Color(0.6, 0.7, 1.0)
+
+
+# ---------------------------------------------------------------- 帧时间日志
+
+## 「整台电脑慢动作」这类问题，游戏内的 fps 常常还显示得挺正常，肉眼判断没意义。
+## 这里把「每秒摘要」和「每次 >100ms 的长帧」连同系统时间写进工程根目录的 perf.log，
+## 出问题时把文件发出来，就能和系统事件（驱动重置 / 内存换页 / 磁盘打满 / 别的程序抢卡）
+## 对上时间点。文件很小：正常玩一小时几百 KB。
+##
+## 为什么默认写进 res://（工程目录）而不是 user://：这个文件是要跟工程一起提交进仓库的
+## （课程作业/小组共享），放在 AppData 里找不到也不好给。
+## 导出成 exe 后 res:// 是只读的，open 会失败，那时自动退到 user://perf.log。
+const PERF_LOG_PATH := "res://perf.log"
+const PERF_LOG_FALLBACK := "user://perf.log"
+const PERF_LOG_LONG_MS := 100.0
+## 摘要行先在内存里攒着，每 3 秒才落一次盘。
+## 原因：游戏常从编辑器里跑，工程目录每秒被改一次会让编辑器的文件系统监视器反复扫描，
+## 反而给编辑器添乱。长帧 / 画质变化 / 失焦这些关键行会立即 flush，最多只丢 3 秒。
+const PERF_LOG_FLUSH := 3.0
+
+var _perf_file: FileAccess
+var _perf_acc := 0.0
+var _perf_flush := 0.0
+var _perf_worst := 0.0
+var _perf_over := 0
+var _perf_path := ""
+
+
+func _start_perf_log() -> void:
+	_perf_file = FileAccess.open(PERF_LOG_PATH, FileAccess.WRITE)
+	_perf_path = PERF_LOG_PATH
+	if _perf_file == null:
+		_perf_file = FileAccess.open(PERF_LOG_FALLBACK, FileAccess.WRITE)
+		_perf_path = PERF_LOG_FALLBACK
+	if _perf_file == null:
+		return
+	var mem_total := 0
+	if OS.has_method("get_memory_info"):
+		mem_total = int(OS.get_memory_info().get("physical", 0)) / 1048576
+	var win := DisplayServer.window_get_size()
+	_perf_file.store_line("# 终焉水晶 性能日志 %s" % Time.get_datetime_string_from_system())
+	# 用「当前实际在用的」渲染器，不是工程设置里的默认值：命令行 --rendering-method 可以覆盖它
+	_perf_file.store_line("# 渲染器 %s / 驱动 %s / 显卡 %s（%s）/ 接口 %s" % [
+		RenderingServer.get_current_rendering_method(),
+		RenderingServer.get_current_rendering_driver_name(),
+		RenderingServer.get_video_adapter_name(),
+		RenderingServer.get_video_adapter_vendor(),
+		RenderingServer.get_video_adapter_api_version()])
+	_perf_file.store_line("# 窗口 %dx%d / 刷新率 %.0f Hz / CPU %d 核 / 内存 %d MB / 画质基准 %d" % [
+		win.x, win.y, DisplayServer.screen_get_refresh_rate(),
+		OS.get_processor_count(), mem_total, _q_base])
+	_perf_file.flush()
+	print("[Main] 性能日志: ", ProjectSettings.globalize_path(_perf_path))
+
+
+## 统一的写入口：关键行立即落盘，摘要行攒着（见 PERF_LOG_FLUSH 的说明）
+func _perf_write(line: String, flush_now: bool = false) -> void:
+	if _perf_file == null:
+		return
+	_perf_file.store_line(line)
+	if flush_now:
+		_perf_file.flush()
+		_perf_flush = 0.0
+
+
+## delta 传**真实**帧间隔（已经除掉 time_scale），2 倍速下的 0.2 秒不算长帧
+func _log_frame(delta: float) -> void:
+	# 前 2 秒不记：进图那一帧要把场景全建出来，必然是几百毫秒的长帧，记了只会误导
+	if _perf_file == null or _q_age < 2.0:
+		return
+	var ms := delta * 1000.0
+	_perf_worst = maxf(_perf_worst, ms)
+	if ms >= PERF_LOG_LONG_MS:
+		_perf_over += 1
+		_perf_write("[%s] 长帧 %6.0f ms（fps %d，画质档 %d，绘制 %d，波次 %d，敌 %d）" % [
+			Time.get_time_string_from_system(), ms, Engine.get_frames_per_second(), _q_level,
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+			GameState.wave, get_tree().get_nodes_in_group("enemies").size()], true)
+	_perf_acc += delta
+	if _perf_acc < 1.0:
+		return
+	# 可用内存也记一笔：整机慢动作有一类原因是内存被挤到换页，这时候游戏自己的帧时间
+	# 只会「偏高一点点」，但可用内存会明显掉下去，两者一对就能看出来
+	var avail := 0
+	if OS.has_method("get_memory_info"):
+		# 用 free（Windows 的 ullAvailPhys，等于任务管理器的「可用」）；
+		# available 那一项在 Windows 上含提交上限，会大到没有参考价值
+		avail = int(OS.get_memory_info().get("free", 0)) / 1048576
+	_perf_write("[%s] fps %3d 帧 %5.1fms 最差 %6.1f 长帧 %2d draw %4d 节点 %4d mem %.0fMB 可用 %4dMB 波次 %d 敌 %d 档 %d" % [
+		Time.get_time_string_from_system(), Engine.get_frames_per_second(),
+		1000.0 / maxf(float(Engine.get_frames_per_second()), 1.0), _perf_worst, _perf_over,
+		int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		avail, GameState.wave, get_tree().get_nodes_in_group("enemies").size(), _q_level])
+	_perf_flush += 1.0
+	if _perf_flush >= PERF_LOG_FLUSH:
+		_perf_file.flush()
+		_perf_flush = 0.0
+	_perf_acc = 0.0
+	_perf_worst = 0.0
+	_perf_over = 0
+
+
+## 压力自测：命令行 `-- --soak[=秒数]` 触发。满编塔 + 无敌 + 2 倍速 + 从第 20 波起无尽连波，
+## 每 2 分钟把塔升满，跑够时间自动退出并打印统计。目的只有一个：
+## 让「玩到途中才卡」能够**无人值守**地复现，而不是让人坐着打一局碰运气。
+func _start_soak() -> void:
+	_soak = true
+	_soak_left = _soak_want
+	_soak_gap = 2.0
+	GameState.crystal_invincible = true
+	GameState.gold = 999999
+	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST,
+		Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]
+	var i := 0
+	for s in grid.build_slots:
+		_place_tower(kinds[i % kinds.size()], s)
+		i += 1
+	debug_jump_wave(20)
+	game_speed = 2.0
+	Engine.time_scale = 2.0
+	if ui != null:
+		ui.update_speed(game_speed)
+	print("[Soak] 压力自测开始：%.0f 秒 / %d 座塔 / 第 %d 波起无尽连波 / 2 倍速 / 渲染器 %s" % [
+		_soak_want, grid.build_slots.size(), GameState.wave,
+		RenderingServer.get_current_rendering_method()])
+
+
+func _tick_soak(dt: float) -> void:
+	if not _soak:
+		return
+	_soak_t += dt
+	_soak_left -= dt
+	_soak_frames += 1
+	_soak_worst = maxf(_soak_worst, dt * 1000.0)
+	if dt >= 0.1:
+		_soak_long += 1
+	if _soak_left <= 0.0:
+		_finish_soak()
+		return
+	if _soak_t >= _soak_report:
+		_soak_report += 60.0
+		print("[Soak] %4.0f 秒：fps %d，本分钟最差帧 %.0fms，长帧 %d，波次 %d，敌 %d，塔 %d，绘制 %d，内存 %.0fMB，画质档 %d" % [
+			_soak_t, Engine.get_frames_per_second(), _soak_worst, _soak_long,
+			GameState.wave, get_tree().get_nodes_in_group("enemies").size(),
+			grid.towers.size(),
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+			Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, _q_level])
+		_soak_worst = 0.0
+		_soak_long = 0
+	if _soak_t >= _soak_upgrade:
+		_soak_upgrade += 120.0
+		_upgrade_all_towers()
+	if get_tree().paused or game_over:
+		return
+	if not wave_active:
+		_soak_gap -= dt
+		if _soak_gap <= 0.0:
+			start_wave()
+			_soak_gap = 1.5
+
+
+## 不升级的话 20 波以后塔打不动，敌人会全堆在入口，反而不像「后期」的负载
+func _upgrade_all_towers() -> void:
+	var n := 0
+	for t in grid.towers.values():
+		if t != null and is_instance_valid(t) and int(t.level) < Tower.MAX_LEVEL:
+			t.level_up()
+			n += 1
+	GameState.gold = 999999
+	if n > 0:
+		print("[Soak] 全塔升级 %d 座" % n)
+
+
+func _finish_soak() -> void:
+	_soak = false
+	var secs := maxf(_soak_t, 0.001)
+	print("[Soak] ===== 结束：%.0f 秒 / %d 帧 / 平均 %.1f fps / 最差帧 %.0f ms / 长帧(>100ms) %d 次 =====" % [
+		_soak_t, _soak_frames, float(_soak_frames) / secs, _soak_worst, _soak_long])
+	print("[Soak] 波次 %d，内存 %.0f MB，画质档 %d，渲染器 %s" % [
+		GameState.wave, Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		_q_level, RenderingServer.get_current_rendering_method()])
+	print("[Soak] 日志: ", ProjectSettings.globalize_path(PERF_LOG_PATH))
+	get_tree().quit()
+
+
+func _exit_tree() -> void:
+	if _perf_file != null:
+		_perf_file.flush()
+		_perf_file = null
 
 
 func _build_hover_marker() -> void:
@@ -426,6 +925,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_F2:
 			if ui != null:
 				ui.toggle_god()
+		elif event.keycode == KEY_F3:
+			# 画质：高 → 中 → 低 轮换（会存进存档）。整台电脑被拖卡时先按它
+			cycle_quality_preset()
+		elif event.keycode == KEY_F4:
+			_perf_snapshot()
 		elif event.keycode == KEY_Q:
 			if selected != null and is_instance_valid(selected):
 				selected.cycle_priority()
@@ -796,6 +1300,8 @@ func start_wave() -> void:
 	spawn_queue = Waves.plan(GameState.wave, _wave_opts())
 	spawn_timer = 0.7
 	spawn_cursor = randi()
+	# 大首领的雾先铺好、它本人才会在这一波过半时出发（见 Waves.plan 的插入位置）
+	_spawn_fog()
 	_clear_selection()
 	ui.set_wave_busy(true)
 	Sound.play("wave")
@@ -835,7 +1341,7 @@ func _spawn_next() -> void:
 		Waves.hp_scale(GameState.wave), GameState.wave, swim, hold)
 	# 首领登场：信息面板闪现提示，玩家不会漏看
 	if k == Enemy.Kind.BOSS:
-		_flash_info("大首领出现了！会放压制脉冲让周围塔熄火，半血后狂暴并召唤援军 —— 别把防线堆在它身边")
+		_flash_info("大首领出发了！它会给周围的敌人叠强化（更大、更肉、更快），半血后狂暴并召唤援军 —— 别让它贴着怪堆走")
 		Sound.play("wave")
 	elif k == Enemy.Kind.MINI_BOSS:
 		_flash_info("小首领出现了！战吼会给周围小怪加速，半血召唤援军 —— 先集火它")
@@ -854,6 +1360,64 @@ func _spawn_next() -> void:
 		# 冰面没通时它和小兵没区别，不值得提示；跟着冰洞下水才是这一只的特色
 		_spawnling_hint_wave = GameState.wave
 		_flash_info("霜崽跟着冰洞游过来了！冰面一旦被凿开，它们就会从水下抄近路过湖 —— 湖岸两侧都得留火力")
+
+
+## 大首领的迷雾：开波时铺在路上，整波存在，收波 / 清场时消失。
+## 只有「会放雾」的首领（默认的烬冠祭司 BOSS）才铺 —— 霜渊的雪人王已经有滚雪球
+## 那套「收进无敌球」的规则了，再叠一层雾会让玩家分不清是哪种"打不到"。
+func _spawn_fog() -> void:
+	_clear_fog()
+	if fog_root == null:
+		return
+	if not Waves.is_big_boss_wave(GameState.wave):
+		return
+	if Waves.big_boss_kind(_wave_opts()) != Enemy.Kind.BOSS:
+		return
+
+	# 候选点：每条路线在比例 FOG_RATIO_MIN / MAX 处各取一格。
+	# 太靠入口 = 白送一段无敌路；太靠家 = 玩家来不及反应，所以两头都夹住。
+	var cands: Array[Vector3] = []
+	for c in grid.reachable_spawns():
+		var cells := grid.path_home_cells_from(c)
+		if cells.size() < 6:
+			continue
+		for r in [float(EnemyData.FOG_RATIO_MIN), float(EnemyData.FOG_RATIO_MAX)]:
+			var idx := clampi(int(round(float(cells.size() - 1) * r)), 1, cells.size() - 2)
+			cands.append(grid.cell_to_world(cells[idx]))
+	cands.shuffle()
+
+	# 两条雾必须隔开：叠在一起只会变成一大团，起不到「分两段拦路」的作用
+	var picked: Array[Vector3] = []
+	var min_gap := float(EnemyData.FOG_RADIUS) * 1.7
+	for p in cands:
+		var ok := true
+		for q in picked:
+			if Vector2(p.x - q.x, p.z - q.z).length() < min_gap:
+				ok = false
+				break
+		if not ok:
+			continue
+		picked.append(p)
+		if picked.size() >= int(EnemyData.FOG_BANK_COUNT):
+			break
+
+	for p in picked:
+		var bank := FogBank.new()
+		bank.name = "FogBank"
+		bank.position = p
+		fog_root.add_child(bank)
+
+	if not picked.is_empty():
+		_flash_info("大首领在路上铺了白雾！雾里的敌人看不见、也打不到 —— 等它们自己走出来再集火")
+		Sound.play("wave", -6.0)
+
+
+func _clear_fog() -> void:
+	if fog_root == null:
+		return
+	for c in fog_root.get_children():
+		fog_root.remove_child(c)
+		c.queue_free()
 
 
 ## 本图的波次开关（喂给 Waves.plan / Waves.preview）：完全由地图数据决定。
@@ -882,6 +1446,7 @@ func _wave_opts() -> Dictionary:
 func _end_wave() -> void:
 	wave_active = false
 	GameState.wave_active = false
+	_clear_fog()
 	# 波间休整时刷新一次商店：这一波结束后新解锁的塔要立刻可点
 	if ui != null:
 		ui.refresh()
@@ -959,28 +1524,25 @@ func choose_card(id: String) -> void:
 # ---------------------------------------------------------------- 地图切换
 
 ## 切换到指定地图：重载唯一的游戏场景，目标地图靠 MapDefs.pending_id 传递。
-## carry = true 时把金币 / 生命带到新地图（打完第 10 波「前往」走这条）；
-## 开发用的地图切换器走 carry = false，等于重开一张干净的图。
-func go_to_map(id: String, carry: bool = false) -> void:
+## **不继承任何局内资源** —— 金币、焰心（水晶生命）都由 GameState.reset() 回到初始值，
+## 塔和卡牌 buff 随场景重载一并消失，每张图都是全新的一局。
+func go_to_map(id: String) -> void:
 	if not MapDefs.has(id):
 		push_warning("Main: 未知地图 id = %s" % id)
 		return
-	if carry:
-		GameState.carry_gold = GameState.gold
-		GameState.carry_lives = GameState.lives
 	MapDefs.pending_id = id
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	get_tree().change_scene_to_file(MapDefs.MAIN_SCENE)
 
 
-## 结算面板的「前往新地图」：只有存在下一张图时才跳转，并继承金币 / 生命
+## 结算面板的「前往新地图」：只有存在下一张图时才跳转（新图从零开始）
 func go_to_next_map() -> void:
 	var nid: String = MapDefs.next_id(map_id)
 	if nid == "":
 		_flash_info("已经是最后一张地图了")
 		return
-	go_to_map(nid, true)
+	go_to_map(nid)
 
 
 # ---------------------------------------------------------------- 测试工具
@@ -1038,6 +1600,7 @@ func debug_clear_enemies() -> void:
 
 ## 直接移除场上所有敌人与飞行中的子弹（不走伤害结算，不给金币 / 击杀数）
 func _debug_clear_units() -> void:
+	_clear_fog()
 	for e in get_tree().get_nodes_in_group("enemies"):
 		if e != null and is_instance_valid(e):
 			e.queue_free()
@@ -1117,11 +1680,18 @@ func _refresh_flow_hint() -> void:
 func _process(delta: float) -> void:
 	_refresh_flow_hint()
 	_update_camera_pan(delta / game_speed)
+	_update_quality(delta)
+	var real_delta := delta / maxf(Engine.time_scale, 0.001)
+	_watch_stall(real_delta)
+	_log_frame(real_delta)
 	if _info_hold > 0.0:
 		_info_hold = maxf(_info_hold - delta, 0.0)
 
 	if get_tree().paused:
+		_tick_soak(real_delta)      # 暂停也要记时长，但不会去开新波
 		return
+
+	_tick_soak(real_delta)
 
 	if wave_active and not game_over:
 		if spawn_queue.size() > 0:
