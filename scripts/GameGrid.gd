@@ -493,16 +493,29 @@ func _path_gap(c: Vector2i) -> int:
 ## 数量仍然有限，玩家必须挑位置。想换密度只改 SLOT_MOD（当前 3；2 更密、4 更稀）。
 func _make_build_slots() -> Array[Vector2i]:
 	var out: Array[Vector2i] = []
+	# 地图数据可以点名去掉 / 补上个别位置（slot_ban / slot_add）：采样规则是全局的，
+	# 某张图偶尔会多出一两格「摆上去也不好用」的位置，在这里减掉就行，
+	# 不用为了一个格子去动 SLOT_MOD（那会连带改掉整张图的密度）。
+	# 两个字段配合起来就是「把某一格往旁边挪一格」：ban 掉旧的、add 上新的。
+	var ban := {}
+	for bc in map_def.get("slot_ban", []):
+		ban[Vector2i(bc)] = true
+	var add := {}
+	for ac in map_def.get("slot_add", []):
+		add[Vector2i(ac)] = true
 	for y in range(ROWS):
 		for x in range(COLS):
 			var c := Vector2i(x, y)
+			if ban.has(c):
+				continue
 			if _path_gap(c) != SLOT_GAP:
 				continue
 			if not _is_slot_candidate(c):
 				continue
 			# 家门前的小圈里不采样：那一片本来就因为「8 邻域不能有路」剩不下几个位置，
 			# 再抽稀就可能一个都不剩（见 HOME_SLOT_RADIUS 的说明）。
-			if not _near_home(c) and (x + y) % SLOT_MOD != 0:
+			# slot_add 只跳过这一层稀疏采样，上面的硬条件一样要过。
+			if not _near_home(c) and (x + y) % SLOT_MOD != 0 and not add.has(c):
 				continue
 			out.append(c)
 	return out

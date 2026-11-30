@@ -18,6 +18,11 @@ extends RefCounted
 ##   river         enabled = true 走「河」：width = 格宽、rows = [y0, y1] 只在这些行生成；
 ##                 enabled = false 时改读地形表里的 I 当水域（冻湖，形状随时手改）
 ##   props         占位 / 地标道具：pad = 待建平台、obelisk = 方尖碑、crystal = 冰晶、spike = 冰刺
+##   slot_ban      点名去掉的布防台格子（采样规则是全局的，个别位置摆上去不好用就写在这里，
+##                 不用为了一个格子去调 SLOT_MOD）
+##   slot_add      点名补上的布防台格子：只跳过 (x+y)%SLOT_MOD 的稀疏采样，
+##                 离路 2 格 / 不贴水 / 不压装饰这些硬条件照旧要过。
+##                 和 slot_ban 一起用，就能把某一格「往旁边挪一格」
 ##   ground        "snow" 把草地瓦片换成雪面（缺省草地）
 ##   corner_tree   四角是否种树（缺省 true；冰原图设 false，四角用岩石）
 ##   palette       瓦片 / 路面配色：grass / rock / tree + road / road_edge / road_rut /
@@ -84,6 +89,9 @@ static var MAPS := {
 		],
 		"river": {"enabled": true, "mid": 15.5, "swing": 2.0, "freq": 0.26, "wobble": 0.5},
 		"props": [],
+		# 左下角这一格紧贴操作提示面板、左边又是树林，
+		# 摆塔基本被面板挡着，直接去掉（隔壁 (2,12) 还留着）。
+		"slot_ban": [Vector2i(3, 12)],
 		# 草地压一点黄绿：整片 mint 色太平了
 		"palette": {"grass": Color(1.0, 0.98, 0.60)},
 		"env": {"bg": Color(0.045, 0.055, 0.085), "ambient": Color(0.34, 0.42, 0.60),
@@ -148,6 +156,10 @@ static var MAPS := {
 			{"cell": Vector2i(8, 14), "kind": "spike"},
 			{"cell": Vector2i(17, 14), "kind": "spike"},
 		],
+		# 冰湖东南角这一排离右下角路口太近：原来采到的 (21,15) 孤零零一块，(23,15) 又贴着路口，
+		# 所以把这一格整体往左挪到 (22,15)（同一排其余位置照留）。
+		"slot_ban": [Vector2i(21, 15), Vector2i(23, 15)],
+		"slot_add": [Vector2i(22, 15)],
 		"ground": "snow",          # 草地瓦片换成雪面
 		"corner_tree": false,      # 四角不种树，改岩石（压成深蓝就是洞窟岩壁）
 		# 雪径必须在雪地上看得出来：路面留白、路肩压成深蓝，靠明度差勾出边界
