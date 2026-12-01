@@ -89,6 +89,9 @@ static var MAPS := {
 		],
 		"river": {"enabled": true, "mid": 15.5, "swing": 2.0, "freq": 0.26, "wobble": 0.5},
 		"props": [],
+		# 地面装饰：草地上的小树 + 花丛 + 草丛。摆位由 GameGrid._make_scatter 按格坐标哈希挑，
+		# 避开路 / 水 / 塔位 / 家，每次进图位置都一样。
+		"scatter": {"tree": 15, "flower": 24, "tuft": 34},
 		# 左下角这一格紧贴操作提示面板、左边又是树林，
 		# 摆塔基本被面板挡着，直接去掉（隔壁 (2,12) 还留着）。
 		"slot_ban": [Vector2i(3, 12)],
@@ -156,6 +159,9 @@ static var MAPS := {
 			{"cell": Vector2i(8, 14), "kind": "spike"},
 			{"cell": Vector2i(17, 14), "kind": "spike"},
 		],
+		# 雪原装饰：雪松（树干 + 三层压雪的锥形树冠）、雪堆、冰棱。
+		# 和地标 crystal / spike 分工：那几个是固定点的地标，这些是撒在雪地上的小景。
+		"scatter": {"pine": 14, "mound": 12, "shard": 10},
 		# 冰湖东南角这一排离右下角路口太近：原来采到的 (21,15) 孤零零一块，(23,15) 又贴着路口，
 		# 所以把这一格整体往左挪到 (22,15)（同一排其余位置照留）。
 		"slot_ban": [Vector2i(21, 15), Vector2i(23, 15)],

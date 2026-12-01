@@ -483,6 +483,10 @@ var _water_set := {}                  # 水域格（不可建塔 / 不可装饰�
 var _melted := {}                     # 其中的「融水」格：不铺冰面，改铺流动水面
 var _lava_set := {}                   # 熔岩格（地形表 "L"）：不可建塔 / 不可装饰，但不属于水域
 var _decor := {}                      # 格子 -> "R" 岩壁 / "T" 树丛 / "P" 占位道具
+## 地面装饰（树 / 花 / 雪堆 …）：格子 -> 种类，由地图字段 scatter 决定，见 _make_scatter。
+## 在布防台生成**之后**才铺，所以不会把塔位吃掉。
+var _scatter := {}
+var _scatter_cfg: Dictionary = {}
 ## 破冰小径：从雪径分岔、直插冰湖的窄道，**只有碎冰者会走**（普通怪仍然沿 lane）。
 ## 它同时会挡掉布防台和装饰，保证这条道永远是通的。
 var _breach_lines: Array = []         # Array[Array[Vector2i]]：每条小径的逐格序列
@@ -555,6 +559,8 @@ func _ready() -> void:
 	_slot_set.clear()
 	for s in build_slots:
 		_slot_set[s] = true
+	# 塔位定了之后才铺装饰：候选格已经排除 _slot_set，所以装饰不会抢走任何一格塔位。
+	_make_scatter()
 	_max_hp = maxi(GameState.START_LIVES, GameState.lives)
 	_build_ground()
 	_build_water()
@@ -567,6 +573,7 @@ func _ready() -> void:
 	_build_path_flow()
 	_build_slot_markers()
 	_build_props()
+	_build_scatter()
 	GameState.lives_changed.connect(_on_lives_changed)
 	_refresh_home_bar()
 	refresh()
@@ -581,6 +588,7 @@ func _load_map() -> void:
 	_lane_defs = map_def.get("lanes", [])
 	_river_cfg = map_def.get("river", {})
 	_props = map_def.get("props", [])
+	_scatter_cfg = map_def.get("scatter", {})
 	_make_breach()
 	_make_swim_cross()
 	if _lane_defs.is_empty():
@@ -2407,6 +2415,321 @@ func _build_ice_spikes(root: Node3D, base: Vector3) -> void:
 		mi.position = base + Vector3(cos(a) * r, cm.height * 0.5 - 0.05, sin(a) * r)
 		mi.rotation_degrees = Vector3(7.0 * sin(a), 0.0, 7.0 * cos(a))
 		root.add_child(mi)
+
+
+# ---------------------------------------------------------------- 地面装饰
+
+## 装饰的摆放规则：gap = 同种装饰之间至少隔几格（切比雪夫距离），
+## slot_gap = 离布防台至少几格（树冠会挡住塔的轮廓，花和草贴边摆反而好看）。
+const SCATTER_GAP := {"tree": 3, "pine": 2, "flower": 1, "tuft": 0, "mound": 2, "shard": 2}
+const SCATTER_SLOT_GAP := {"tree": 2, "pine": 2}
+## 离路面（曼哈顿格距）至少几格：小路是平滑过的带子，比格子宽，贴太近的花草会从沥青里长出来。
+## 树不用 —— 树冠压在路边反而好看。
+const SCATTER_PATH_GAP := {"flower": 2, "tuft": 2, "mound": 2, "shard": 2}
+
+
+## 把地图的 scatter 配置铺到地面上。候选格：草地 / 雪地，且不是路、水、熔岩、家、
+## 出生点、破冰小径、已有装饰或布防台。排序用格坐标哈希 —— 每次进图摆位一模一样，
+## 不会随机搬家（重开一局发现树挪了位置会以为图改了）。
+func _make_scatter() -> void:
+	_scatter.clear()
+	if _scatter_cfg.is_empty():
+		return
+	var cands: Array[Vector2i] = []
+	for y in range(ROWS):
+		for x in range(COLS):
+			var c := Vector2i(x, y)
+			if is_border(c) or is_path(c) or is_home(c) or _near_home(c):
+				continue
+			if _water_set.has(c) or _lava_set.has(c) or _decor.has(c):
+				continue
+			if _slot_set.has(c) or spawns.has(c) or _breach_set.has(c):
+				continue
+			cands.append(c)
+	for kind in _scatter_cfg.keys():
+		_scatter_kind(str(kind), int(_scatter_cfg[kind]), cands)
+
+
+func _scatter_kind(kind: String, count: int, cands: Array[Vector2i]) -> void:
+	if count <= 0:
+		return
+	var gap: int = SCATTER_GAP.get(kind, 1)
+	var slot_gap: int = SCATTER_SLOT_GAP.get(kind, 0)
+	var path_gap: int = SCATTER_PATH_GAP.get(kind, 0)
+	var sd := float(hash(kind) % 9973)
+	var order := cands.duplicate()
+	order.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return _hash01(float(a.x) * 1.71 + float(a.y) * 9.13 + sd) \
+			< _hash01(float(b.x) * 1.71 + float(b.y) * 9.13 + sd))
+	var placed := 0
+	for c in order:
+		if placed >= count:
+			break
+		if _scatter.has(c) or _scatter_blocked(c, gap, slot_gap):
+			continue
+		if path_gap > 0 and _path_gap(c) < path_gap:
+			continue
+		_scatter[c] = kind
+		placed += 1
+
+
+func _scatter_blocked(c: Vector2i, gap: int, slot_gap: int) -> bool:
+	for dy in range(-gap, gap + 1):
+		for dx in range(-gap, gap + 1):
+			if (dx != 0 or dy != 0) and _scatter.has(c + Vector2i(dx, dy)):
+				return true
+	if slot_gap > 0:
+		for dy in range(-slot_gap, slot_gap + 1):
+			for dx in range(-slot_gap, slot_gap + 1):
+				if _slot_set.has(c + Vector2i(dx, dy)):
+					return true
+	return false
+
+
+## 装饰的几何：同种部件合并成一个 MultiMesh（十几丛花只花两个 draw call），
+## 颜色走 instance color（材质 albedo 为白 + vertex_color_use_as_albedo），
+## 所以一丛花里能同时有白 / 粉 / 黄 / 紫，不用拆成四份材质。
+func _build_scatter() -> void:
+	if _scatter.is_empty():
+		return
+	var root := Node3D.new()
+	root.name = "Decor"
+	root.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(root)
+	var groups := {}
+	for k in _scatter.keys():
+		var c := Vector2i(k)
+		var base := cell_to_world(c)
+		match str(_scatter[k]):
+			"tree": _scatter_trees(groups, c, base)
+			"flower": _scatter_flowers(groups, c, base)
+			"tuft": _scatter_tufts(groups, c, base)
+			"pine": _scatter_pines(groups, c, base)
+			"mound": _scatter_mounds(groups, c, base)
+			"shard": _scatter_shards(groups, c, base)
+	for part in groups.keys():
+		var g: Dictionary = groups[part]
+		var tfs: Array = g["tfs"]
+		var cols: Array = g["cols"]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = g["mesh"]
+		mm.instance_count = tfs.size()
+		for i in range(tfs.size()):
+			mm.set_instance_transform(i, tfs[i])
+			mm.set_instance_color(i, cols[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = str(part)
+		mmi.multimesh = mm
+		mmi.material_override = g["mat"]
+		# 花 / 草 / 冰棱太小，投影只会糊成一团噪点
+		var tiny := str(part).begins_with("flower") or str(part) == "tuft" or str(part) == "shard"
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if tiny \
+			else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		root.add_child(mmi)
+
+
+func _scatter_add(groups: Dictionary, part: String, mesh: Mesh, mat: Material,
+		xform: Transform3D, col: Color) -> void:
+	if not groups.has(part):
+		groups[part] = {"mesh": mesh, "mat": mat, "tfs": [], "cols": []}
+	var g: Dictionary = groups[part]
+	g["tfs"].append(xform)
+	g["cols"].append(col)
+
+
+## 装饰统一材质：albedo 留白，真正的颜色交给每个实例的 instance color
+func _scatter_mat(rough: float, glow: float = 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color.WHITE
+	m.vertex_color_use_as_albedo = true
+	m.roughness = rough
+	if glow > 0.0:
+		m.emission_enabled = true
+		m.emission = Color(0.62, 0.88, 1.0)
+		m.emission_energy_multiplier = glow
+	return m
+
+
+## 单位锥：底半径 1、高 1、顶点朝 +Y —— 摆的时候用非等比缩放同时给出粗细和高度
+func _scatter_cone_mesh(segments: int = 6) -> CylinderMesh:
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.0
+	cm.bottom_radius = 1.0
+	cm.height = 1.0
+	cm.radial_segments = segments
+	cm.rings = 1
+	cm.cap_top = false
+	return cm
+
+
+## 阔叶树：木头树干 + 一团主冠 + 两团副冠（三球叠出蓬松的树冠）。
+## 为什么不用 tile-tree：那是**整块瓦片**，自带 Kenney 的旧草皮贴图，
+## 摆到程序化草地上会多出一块颜色不一样的浅绿方块，比不摆还难看。
+func _scatter_trees(groups: Dictionary, c: Vector2i, base: Vector3) -> void:
+	var sd := _hash01(float(c.x) * 4.71 + float(c.y) * 8.37)
+	var s := 0.85 + 0.30 * _hash01(sd * 2.7)
+	var trunk := CylinderMesh.new()
+	trunk.top_radius = 0.085
+	trunk.bottom_radius = 0.13
+	trunk.height = 1.0
+	trunk.radial_segments = 5
+	trunk.rings = 1
+	_scatter_add(groups, "tree_trunk", trunk, _scatter_mat(0.95),
+		Transform3D(Basis().scaled(Vector3(s, 0.90 * s, s)), base + Vector3(0.0, 0.45 * s, 0.0)),
+		Color(0.30, 0.22, 0.16))
+	var ball := SphereMesh.new()
+	ball.radius = 1.0
+	ball.height = 2.0
+	ball.radial_segments = 8
+	ball.rings = 5
+	var leaf := _scatter_mat(0.88)
+	var sh := 0.92 + 0.16 * _hash01(sd * 6.1)
+	var r1 := 0.74 * s
+	_scatter_add(groups, "tree_leaf", ball, leaf,
+		Transform3D(Basis().scaled(Vector3(r1, r1 * 0.86, r1)), base + Vector3(0.0, 1.22 * s, 0.0)),
+		Color(0.26 * sh, 0.52 * sh, 0.28 * sh))
+	for i in range(2):
+		var a := sd * 6.2832 + float(i) * 3.1416 + 0.6
+		var r2 := (0.46 + 0.14 * _hash01(sd * 9.3 + float(i) * 4.7)) * s
+		var sh2 := 0.86 + 0.12 * _hash01(sd * 3.1 + float(i) * 8.9)
+		_scatter_add(groups, "tree_leaf", ball, leaf,
+			Transform3D(Basis().scaled(Vector3(r2, r2 * 0.92, r2)),
+				base + Vector3(cos(a) * 0.56 * s, 1.02 * s, sin(a) * 0.56 * s)),
+			Color(0.21 * sh2, 0.45 * sh2, 0.24 * sh2))
+
+
+## 花丛：5 根细茎 + 5 颗小球花头，颜色在四个色板里按格坐标挑
+func _scatter_flowers(groups: Dictionary, c: Vector2i, base: Vector3) -> void:
+	var sd := _hash01(float(c.x) * 3.31 + float(c.y) * 7.77)
+	var stem := CylinderMesh.new()
+	stem.top_radius = 0.02
+	stem.bottom_radius = 0.035
+	stem.height = 1.0
+	stem.radial_segments = 4
+	stem.rings = 1
+	var stem_mat := _scatter_mat(0.95)
+	var bud := SphereMesh.new()
+	bud.radius = 1.0
+	bud.height = 2.0
+	bud.radial_segments = 6
+	bud.rings = 3
+	var bud_mat := _scatter_mat(0.55)
+	var pal: Array[Color] = [Color(1.0, 0.97, 0.88), Color(1.0, 0.60, 0.72),
+		Color(1.0, 0.85, 0.38), Color(0.72, 0.66, 1.0)]
+	for i in range(6):
+		var a := sd * 6.2832 + float(i) * 1.0472
+		var r := 0.14 + 0.42 * _hash01(sd * 11.0 + float(i) * 3.7)
+		var h := 0.16 + 0.18 * _hash01(sd * 7.0 + float(i) * 5.1)
+		var off := Vector3(cos(a) * r, 0.0, sin(a) * r)
+		_scatter_add(groups, "flower_stem", stem, stem_mat,
+			Transform3D(Basis().scaled(Vector3(1.0, h, 1.0)),
+				base + off + Vector3(0.0, h * 0.5, 0.0)),
+			Color(0.20, 0.44, 0.22))
+		var sz := 0.075 + 0.035 * _hash01(sd * 3.3 + float(i) * 9.1)
+		var col: Color = pal[int(_hash01(sd * 13.0 + float(i) * 2.3) * 3.999)]
+		_scatter_add(groups, "flower_bud", bud, bud_mat,
+			Transform3D(Basis().scaled(Vector3(sz, sz * 0.85, sz)),
+				base + off + Vector3(0.0, h + sz * 0.4, 0.0)),
+			col)
+
+
+## 草丛：4 片矮而宽的草叶向四面张开 —— 远看是一撮深绿的草
+func _scatter_tufts(groups: Dictionary, c: Vector2i, base: Vector3) -> void:
+	var sd := _hash01(float(c.x) * 5.17 + float(c.y) * 2.71)
+	var cone := _scatter_cone_mesh(4)
+	var mat := _scatter_mat(0.95)
+	for i in range(4):
+		var a := sd * 6.2832 + float(i) * 1.5708
+		var r := 0.10 + 0.26 * _hash01(sd * 6.1 + float(i) * 4.3)
+		var h := 0.18 + 0.16 * _hash01(sd * 2.9 + float(i) * 7.7)
+		var lean := 0.50 * (_hash01(sd * 8.3 + float(i) * 1.7) - 0.5)
+		var b := Basis.from_euler(Vector3(lean, a, lean)).scaled(Vector3(0.11, h, 0.11))
+		var sh := 0.90 + 0.20 * _hash01(sd * 4.7 + float(i) * 3.1)
+		_scatter_add(groups, "tuft", cone, mat,
+			Transform3D(b, base + Vector3(cos(a) * r, h * 0.5 - 0.02, sin(a) * r)),
+			Color(0.34 * sh, 0.63 * sh, 0.34 * sh))
+
+
+## 雪松：木头树干 + 三层锥形树冠（雪压过的冷蓝绿），整棵树缩放到 1.2~1.9 高
+func _scatter_pines(groups: Dictionary, c: Vector2i, base: Vector3) -> void:
+	var sd := _hash01(float(c.x) * 7.31 + float(c.y) * 3.13)
+	var s := 0.95 + 0.35 * _hash01(sd * 5.3)
+	var yaw := sd * 6.2832
+	var trunk := CylinderMesh.new()
+	trunk.top_radius = 0.06
+	trunk.bottom_radius = 0.10
+	trunk.height = 1.0
+	trunk.radial_segments = 5
+	trunk.rings = 1
+	_scatter_add(groups, "pine_trunk", trunk, _scatter_mat(0.95),
+		Transform3D(Basis().scaled(Vector3(s, 0.62 * s, s)), base + Vector3(0.0, 0.31 * s, 0.0)),
+		Color(0.30, 0.22, 0.19))
+	var cone := _scatter_cone_mesh(7)
+	var cone_mat := _scatter_mat(0.8)
+	# 层：底半径 / 高度 / 底面高度（都是未乘 s 的世界尺寸）。
+	# 宁可窄而高：三圈肥锥叠在一起，俯视角下会糊成一块深色石头（第一版就是这样）。
+	var layers := [[0.58, 1.10, 0.42], [0.42, 0.95, 0.95], [0.26, 0.85, 1.45]]
+	for i in range(3):
+		var r: float = float(layers[i][0]) * s
+		var h: float = float(layers[i][1]) * s
+		var y: float = float(layers[i][2]) * s
+		var sh := 0.90 + 0.14 * _hash01(sd * 3.9 + float(i) * 2.7)
+		var b := Basis.from_euler(Vector3(0.0, yaw + float(i) * 0.4, 0.0)).scaled(Vector3(r, h, r))
+		# 松针用偏绿的青，别用灰蓝 —— 灰蓝在雪地上会被读成一块冰岩
+		var col := Color(0.20 * sh, 0.42 * sh, 0.36 * sh)
+		_scatter_add(groups, "pine_cone", cone, cone_mat,
+			Transform3D(b, base + Vector3(0.0, y + h * 0.5 - 0.06, 0.0)),
+			col)
+		# 只有顶尖压一小撮雪
+		if i == 2:
+			var cr := 0.16 * s
+			var ch := 0.42 * s
+			var bc := Basis.from_euler(Vector3(0.0, yaw + 1.2, 0.0)).scaled(Vector3(cr, ch, cr))
+			_scatter_add(groups, "pine_cone", cone, cone_mat,
+				Transform3D(bc, base + Vector3(0.0, y + h - 0.10 + ch * 0.5, 0.0)),
+				Color(0.88, 0.95, 1.0))
+
+
+## 雪堆：两坨压扁的半球稍稍错开叠成一道风堆（左边大、右边小，都半埋进雪里）。
+## 别用一大一小上下叠 —— 那样看着像正在堆的雪人。
+func _scatter_mounds(groups: Dictionary, c: Vector2i, base: Vector3) -> void:
+	var sd := _hash01(float(c.x) * 9.61 + float(c.y) * 4.23)
+	var sph := SphereMesh.new()
+	sph.radius = 1.0
+	sph.height = 2.0
+	sph.radial_segments = 6
+	sph.rings = 3
+	var mat := _scatter_mat(0.85)
+	var r := 0.62 + 0.30 * _hash01(sd * 3.7)
+	var a := sd * 6.2832
+	_scatter_add(groups, "mound", sph, mat,
+		Transform3D(Basis().scaled(Vector3(r, r * 0.30, r * 0.94)),
+			base + Vector3(0.0, r * 0.10, 0.0)),
+		Color(0.88, 0.94, 1.0))
+	var r2 := 0.46 * r
+	_scatter_add(groups, "mound", sph, mat,
+		Transform3D(Basis().scaled(Vector3(r2, r2 * 0.26, r2)),
+			base + Vector3(cos(a) * r * 0.55, r2 * 0.08, sin(a) * r * 0.55)),
+		Color(0.92, 0.96, 1.0))
+
+
+## 冰棱：3 根斜插的细锥，带一点冷色自发光 —— 雪地里零星几处结出来的碎冰
+func _scatter_shards(groups: Dictionary, c: Vector2i, base: Vector3) -> void:
+	var sd := _hash01(float(c.x) * 2.83 + float(c.y) * 6.47)
+	var cone := _scatter_cone_mesh(5)
+	var mat := _scatter_mat(0.45, 0.22)
+	for i in range(3):
+		var a := sd * 6.2832 + float(i) * 2.0944
+		var r := 0.10 + 0.32 * _hash01(sd * 4.3 + float(i) * 6.1)
+		var h := 0.42 + 0.42 * _hash01(sd * 9.7 + float(i) * 2.9)
+		var lean := 0.35 * (_hash01(sd * 1.3 + float(i) * 8.3) - 0.5)
+		var b := Basis.from_euler(Vector3(lean, a, -lean)).scaled(Vector3(0.11, h, 0.11))
+		var sh := 0.92 + 0.10 * _hash01(sd * 5.9 + float(i))
+		_scatter_add(groups, "shard", cone, mat,
+			Transform3D(b, base + Vector3(cos(a) * r, h * 0.5 - 0.05, sin(a) * r)),
+			Color(0.86 * sh, 0.97 * sh, 1.0 * sh))
 
 
 ## 路线方向的流动箭头：两条 lane 各一串沿「入口 → 水晶」方向滚动的三角形，
