@@ -1653,6 +1653,7 @@ const SLOT_PLANK_H := 0.02            # 木板厚：铺完台面顶 0.86，塔�
 const SLOT_PLANK_GAP := 0.03          # 木板缝
 const SLOT_PLANK_LEN := CELL * 0.78   # 木板长（沿 Z）
 const SLOT_SNOW_H := 0.07             # 雪地图的雪台厚度（台面顶 ≈ 0.866，和石台版齐平）
+const SLOT_STONE_H := 0.075           # 火山图的石台厚度（台面顶 ≈ 0.867）
 
 
 ## 布防台：石砌矮台 + 木板台面 + 台脚一线青光。
@@ -1664,6 +1665,10 @@ func _build_slot_markers() -> void:
 	# 唯一的灰 / 暖褐色块，扎眼得像贴了别人的素材。草地地图保持原样。
 	if str(map_def.get("ground", "grass")) == "snow":
 		_build_snow_slots()
+		return
+	# 火山图（slot_style = "stone"）：木台换成浅灰玄武岩石台 + 一圈余烬亮边
+	if str(map_def.get("slot_style", "")) == "stone":
+		_build_stone_slots()
 		return
 	var count := build_slots.size()
 
@@ -1797,6 +1802,90 @@ func _build_snow_slots() -> void:
 	_add_multimesh("SlotShadows", shadow_mm, shadow_mat)
 	_add_multimesh("SlotRims", rim_mm, rim_mat)
 	_add_multimesh("SlotSnow", pad_mm, pad_mat)
+
+
+## 火山图的布防台：浅灰火山岩砌的八棱石台 + 台脚一圈「余烬」亮边。
+## 为什么不沿用草地版的暖褐木板：木板在熔岩旁边像随手钉的脚手架，
+## 参考图里的塔位是浅色石台 —— 在深灰火山灰上也是唯一的高明度块，一眼就能找到。
+## 台面再铺 5 块深色碎石拼成粗糙的石板面（1 个 MultiMesh），
+## 远看是石台，近看有拼缝，和周围一片均匀的灰烬拉开材质差。
+func _build_stone_slots() -> void:
+	var count := build_slots.size()
+
+	# 台脚余烬边：橙红而不是草地版的青光，熔岩主题下「能建塔」也读得懂
+	var rim_mm := MultiMesh.new()
+	rim_mm.transform_format = MultiMesh.TRANSFORM_3D
+	var rim_mesh := CylinderMesh.new()
+	rim_mesh.top_radius = CELL * 0.48
+	rim_mesh.bottom_radius = CELL * 0.48
+	rim_mesh.height = 0.012
+	rim_mesh.radial_segments = 16
+	rim_mm.mesh = rim_mesh
+	rim_mm.instance_count = count
+	var rim_mat := _flat_mat(Color(1.0, 0.52, 0.18, 0.50), 1.0)
+	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+	# 八棱石台：上下略收，像一块凿平后嵌进灰烬里的火山岩
+	var base_mm := MultiMesh.new()
+	base_mm.transform_format = MultiMesh.TRANSFORM_3D
+	base_mm.use_colors = true
+	var base_mesh := CylinderMesh.new()
+	base_mesh.top_radius = CELL * 0.42
+	base_mesh.bottom_radius = CELL * 0.46
+	base_mesh.height = SLOT_STONE_H
+	base_mesh.radial_segments = 8
+	base_mm.mesh = base_mesh
+	base_mm.instance_count = count
+	var base_mat := StandardMaterial3D.new()
+	base_mat.albedo_color = Color(0.58, 0.55, 0.51)
+	base_mat.roughness = 1.0
+	base_mat.metallic = 0.0
+	base_mat.vertex_color_use_as_albedo = true
+
+	# 台面碎石：2×2 四块，拼成粗糙的石板面（原来摆成十字，远看像个「+」图标）
+	var offsets := [Vector3(0.221, 0.0, 0.221), Vector3(-0.221, 0.0, 0.221),
+		Vector3(0.221, 0.0, -0.221), Vector3(-0.221, 0.0, -0.221)]
+	var stone_mm := MultiMesh.new()
+	stone_mm.transform_format = MultiMesh.TRANSFORM_3D
+	stone_mm.use_colors = true
+	var stone_mesh := BoxMesh.new()
+	stone_mesh.size = Vector3(0.44, 0.016, 0.44)
+	stone_mm.mesh = stone_mesh
+	stone_mm.instance_count = count * offsets.size()
+	var stone_mat := StandardMaterial3D.new()
+	stone_mat.albedo_color = Color(0.45, 0.43, 0.41)
+	stone_mat.roughness = 1.0
+	stone_mat.metallic = 0.0
+	stone_mat.vertex_color_use_as_albedo = true
+
+	for i in range(count):
+		var w := cell_to_world(build_slots[i])
+		rim_mm.set_instance_transform(i, Transform3D(Basis(), w + Vector3(0.0, 0.006, 0.0)))
+		base_mm.set_instance_transform(i, Transform3D(
+			Basis().rotated(Vector3.UP, PI / 8.0),
+			w + Vector3(0.0, SLOT_STONE_H * 0.5 - 0.004, 0.0)))
+		# 每块石台明暗差一点点：整片同色会像塑料，稍微抖一下才像一块块凿出来的岩石
+		var bv: float = 0.90 + 0.16 * _hash01(float(build_slots[i].x) * 12.9898
+			+ float(build_slots[i].y) * 78.233)
+		base_mm.set_instance_color(i, Color(bv, bv * 0.985, bv * 0.96))
+		for k in range(offsets.size()):
+			var slot := i * offsets.size() + k
+			var off: Vector3 = offsets[k]
+			# 每块碎石轻微转一个角度（很小，只是打破网格感，不能把拼缝转开）；
+			# 再抖一点点大小和位置 —— 四块完全等大的方砖拼起来会像一扇窗
+			var ang: float = (_hash01(float(slot) * 7.13 + 3.1) - 0.5) * 0.08
+			var sc: float = 0.95 + 0.09 * _hash01(float(slot) * 2.37 + 5.2)
+			off += Vector3((_hash01(float(slot) * 9.1 + 0.4) - 0.5) * 0.014, 0.0,
+				(_hash01(float(slot) * 5.3 + 8.7) - 0.5) * 0.014)
+			stone_mm.set_instance_transform(slot, Transform3D(
+				Basis().rotated(Vector3.UP, ang).scaled(Vector3(sc, 1.0, sc)),
+				w + off + Vector3(0.0, SLOT_STONE_H - 0.004 + 0.008, 0.0)))
+			var sv: float = 0.86 + 0.24 * _hash01(float(slot) * 3.71 + 1.7)
+			stone_mm.set_instance_color(slot, Color(sv, sv * 0.97, sv * 0.93))
+
+	_add_multimesh("SlotRims", rim_mm, rim_mat)
+	_add_multimesh("SlotBases", base_mm, base_mat)
+	_add_multimesh("SlotStones", stone_mm, stone_mat)
 
 
 ## 把一份 MultiMesh + 材质挂成一个不投影的实例（地面 / 布防台共用这个套路）
