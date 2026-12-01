@@ -113,28 +113,48 @@ const SNOW_SHADER := [
 	"}",
 ]
 
-## 融水着色器：亮青色的活水 + 细碎反光条。
-## 和冰面的区别要在「一眼能看出来」的级别：冰是白裂纹的死板平面，融水是会动的浅青水。
+## 融水着色器：深青色的活水 + 缓慢的涟漪，只做「化开的洞」的陪衬。
+## 和冰面的区别靠**明度**而不是花纹：冰面是亮青白，融水是深青，
+## 一眼就能看出哪一块能走、哪一块会掉下去。之前的亮青条纹太抢眼，像糖果包装。
 const MELT_SHADER := [
 	"shader_type spatial;",
 	"render_mode unshaded, cull_disabled;",
-	"uniform vec3 deep_col : source_color = vec3(0.04, 0.33, 0.48);",
-	"uniform vec3 light_col : source_color = vec3(0.22, 0.70, 0.84);",
-	"uniform vec3 foam : source_color = vec3(0.84, 0.97, 1.0);",
+	"uniform vec3 deep_col : source_color = vec3(0.07, 0.26, 0.37);",
+	"uniform vec3 light_col : source_color = vec3(0.24, 0.52, 0.62);",
+	"uniform vec3 foam_col : source_color = vec3(0.70, 0.87, 0.95);",
+	"varying vec3 wp;",
+	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
+	"float noise(vec2 p) {",
+	"	vec2 i = floor(p);",
+	"	vec2 f = fract(p);",
+	"	f = f * f * (3.0 - 2.0 * f);",
+	"	float a = hash(i);",
+	"	float b = hash(i + vec2(1.0, 0.0));",
+	"	float c = hash(i + vec2(0.0, 1.0));",
+	"	float d = hash(i + vec2(1.0, 1.0));",
+	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
+	"}",
+	"float fbm(vec2 p) {",
+	"	float v = 0.0;",
+	"	float a = 0.5;",
+	"	for (int i = 0; i < 3; i++) {",
+	"		v += a * noise(p);",
+	"		p *= 2.03;",
+	"		a *= 0.5;",
+	"	}",
+	"	return v;",
+	"}",
+	"void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }",
 	"void fragment() {",
-	# UV 是「8 世界单位 = 1」，这里再乘 6 → 一层波纹约 3 个世界单位宽。
-	# 频率太低（之前 UV*2.2）会变成一整片几十单位宽的亮斑，看着像发光的地板而不是水。
-	"	vec2 uv = UV * 6.0;",
-	# 先按低频噪声把 uv 拧一下，不然整片水就是一条条等距的直条纹
-	"	uv += vec2(sin(uv.y * 0.9 + TIME * 0.5), sin(uv.x * 0.7 - TIME * 0.4)) * 0.6;",
-	"	float a = sin(uv.x * 2.6 + uv.y * 0.8 + TIME * 1.6) * 0.5 + 0.5;",
-	"	float b = sin(uv.y * 3.2 - uv.x * 1.1 - TIME * 1.1) * 0.5 + 0.5;",
-	"	float k = clamp(a * 0.55 + b * 0.45, 0.0, 1.0);",
-	"	vec3 col = mix(deep_col, light_col, k);",
-	"	float sparkle = smoothstep(0.88, 1.0, sin(uv.x * 4.3 + uv.y * 3.7 + TIME * 2.1) * 0.5 + 0.5);",
-	"	col = mix(col, foam, sparkle * 0.45);",
+	"	vec2 p = wp.xz;",
+	"	float n = fbm(p * 0.55 + vec2(TIME * 0.03, TIME * 0.02));",
+	"	float rip = sin(p.x * 1.1 + n * 5.0 + TIME * 0.45) * sin(p.y * 0.95 - n * 4.0 - TIME * 0.35);",
+	"	vec3 col = mix(deep_col, light_col, clamp(0.30 + 0.42 * n + 0.10 * rip, 0.0, 1.0));",
+	# 水面漂着几块碎冰碴（高频小白点），别铺满
+	"	float chip = smoothstep(0.90, 0.99, noise(p * 2.2 + 7.3));",
+	"	col = mix(col, foam_col, chip * 0.30);",
 	"	ALBEDO = col;",
-	"	EMISSION = col * 0.12;",
+	"	EMISSION = col * 0.10;",
 	"}",
 ]
 
@@ -210,24 +230,92 @@ const ASH_SHADER := [
 	"}",
 ]
 
-## 冻湖着色器：大片青蓝冰面 + 两层交错的白色裂纹，比河流的流动波纹更适合冰。
+## 冻湖着色器：世界坐标算「冰板 — 细裂缝 — 霜粉 — 亮点」四层，整片湖是连续的一整块冰。
+## 旧版裂纹是低频脊线取并集，放大后每条缝都是一根发亮的粗白管，像珊瑚 / 雪糕包装纸。
+## 现在主缝改用 Voronoi（F2-F1）取边 —— 得到的是**直边的多边形平板**，
+## 正是湖冰真实的板状开裂；细碎裂缝仍用脊线，但宽度交给 fwidth 自适应：
+## 近看是细白线，远看按覆盖率淡出，不会糊成一片也不会摩尔纹。
 const ICE_SHADER := [
 	"shader_type spatial;",
 	"render_mode unshaded, cull_disabled;",
-	"uniform vec3 base_col : source_color = vec3(0.34, 0.90, 0.97);",
-	"uniform vec3 deep_col : source_color = vec3(0.06, 0.42, 0.70);",
-	"uniform vec3 crack_col : source_color = vec3(0.88, 1.0, 1.0);",
+	"uniform vec3 deep_col : source_color = vec3(0.15, 0.34, 0.52);",
+	"uniform vec3 mid_col : source_color = vec3(0.35, 0.59, 0.79);",
+	"uniform vec3 pale_col : source_color = vec3(0.72, 0.87, 0.97);",
+	"uniform vec3 crack_col : source_color = vec3(0.92, 0.98, 1.0);",
+	"uniform float plate_scale : hint_range(0.05, 0.60) = 0.22;",
+	"varying vec3 wp;",
+	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
+	"float noise(vec2 p) {",
+	"	vec2 i = floor(p);",
+	"	vec2 f = fract(p);",
+	"	f = f * f * (3.0 - 2.0 * f);",
+	"	float a = hash(i);",
+	"	float b = hash(i + vec2(1.0, 0.0));",
+	"	float c = hash(i + vec2(0.0, 1.0));",
+	"	float d = hash(i + vec2(1.0, 1.0));",
+	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
+	"}",
+	"float fbm(vec2 p) {",
+	"	float v = 0.0;",
+	"	float a = 0.5;",
+	"	for (int i = 0; i < 4; i++) {",
+	"		v += a * noise(p);",
+	"		p *= 2.03;",
+	"		a *= 0.5;",
+	"	}",
+	"	return v;",
+	"}",
+	"void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }",
 	"void fragment() {",
-	"	vec2 uv = UV * 1.6;",
-	"	float n1 = sin(uv.x * 1.7 + sin(uv.y * 0.9) * 1.5) * 0.5 + 0.5;",
-	"	float n2 = sin(uv.y * 2.3 + sin(uv.x * 1.3) * 1.2) * 0.5 + 0.5;",
-	"	vec3 col = mix(deep_col, base_col, clamp(n1 * 0.6 + n2 * 0.4, 0.0, 1.0));",
-	"	float c1 = abs(sin(uv.x * 2.3 + sin(uv.y * 1.9) * 2.7));",
-	"	float c2 = abs(sin(uv.y * 1.7 + sin(uv.x * 2.1) * 2.2));",
-	"	float crack = smoothstep(0.07, 0.0, c1) + smoothstep(0.06, 0.0, c2);",
-	"	col = mix(col, crack_col, clamp(crack, 0.0, 0.75));",
+	"	vec2 p = wp.xz;",
+	# 冰层厚度：低频噪声，冻得厚的地方压深、薄的地方发白
+	"	float thick = fbm(p * 0.20 + vec2(2.7, 9.1));",
+	"	vec3 col = mix(mid_col, deep_col, smoothstep(0.34, 0.76, thick) * 0.80);",
+	# 霜粉：高频噪声只给一点点白 —— 给多了整片冰就变成塑料
+	"	float frost = fbm(p * 1.15 + vec2(5.3, 1.9));",
+	"	col = mix(col, pale_col, smoothstep(0.44, 0.86, frost) * 0.20);",
+	# 冰板：Voronoi 两层最近点的距离差，越靠近平板交界差越小 → 直边多边形接缝。
+	# 网格先被 fbm 轻推一下，不然多边形太规整，像马赛克。
+	"	vec2 warp = vec2(fbm(p * 0.30 + vec2(1.7, 4.3)), fbm(p * 0.30 + vec2(9.2, 2.6))) - 0.5;",
+	"	vec2 q = (p + warp * 1.4) * plate_scale;",
+	"	vec2 iq = floor(q);",
+	"	vec2 fq = fract(q);",
+	"	float d1 = 8.0;",
+	"	float d2 = 8.0;",
+	"	vec2 near_cell = iq;",
+	"	for (int j = -1; j <= 1; j++) {",
+	"		for (int i = -1; i <= 1; i++) {",
+	"			vec2 g = vec2(float(i), float(j));",
+	"			vec2 o = vec2(hash(iq + g), hash(iq + g + vec2(19.7, 7.3)));",
+	"			vec2 r = g + o - fq;",
+	"			float d = dot(r, r);",
+	"			if (d < d1) { d2 = d1; d1 = d; near_cell = iq + g; }",
+	"			else if (d < d2) { d2 = d; }",
+	"		}",
+	"	}",
+	"	float seam = sqrt(d2) - sqrt(d1);",
+	# 线宽固定在世界尺度，fwidth 只用来抗锯齿；按覆盖率衰减，远处不会又粗又亮
+	"	float sa = max(fwidth(seam), 0.001);",
+	"	float plate = (1.0 - smoothstep(0.0, 0.012 + sa * 0.6, seam)) * clamp(0.012 / sa, 0.0, 1.0);",
+	# 每块板给一点点色差，像一块块各自冻起来的冰
+	"	col *= 1.0 + (hash(near_cell) - 0.5) * 0.06;",
+	# 细裂缝：世界坐标先被 fbm 扭曲，脊线上的窄线才会拐弯、分叉，而不是同心圆
+	"	vec2 wq = p + (vec2(fbm(p * 0.45 + vec2(4.1, 1.3)), fbm(p * 0.45 + vec2(7.7, 8.9))) - 0.5) * 2.0;",
+	"	float c1 = abs(noise(wq * 0.85 + vec2(3.1, 1.7)) * 2.0 - 1.0);",
+	"	float c2 = abs(noise(wq * 2.30 + vec2(-1.2, 5.3)) * 2.0 - 1.0);",
+	"	float a1 = max(fwidth(c1), 0.001);",
+	"	float a2 = max(fwidth(c2), 0.001);",
+	"	float f1 = (1.0 - smoothstep(0.0, 0.010 + a1 * 0.6, c1)) * clamp(0.010 / a1, 0.0, 1.0);",
+	"	float f2 = (1.0 - smoothstep(0.0, 0.008 + a2 * 0.6, c2)) * clamp(0.008 / a2, 0.0, 1.0);",
+	# 低频掩码：细裂缝成片出现，有的地方整块冰是完好的
+	"	float mask = 0.30 + 0.70 * smoothstep(0.24, 0.62, fbm(p * 0.09 + vec2(8.4, 2.2)));",
+	"	float crack = clamp(max(plate, max(f1 * 0.60, f2 * 0.32) * mask), 0.0, 1.0);",
+	"	col = mix(col, crack_col, crack * 0.88);",
+	# 冰面反光的亮砂：只在高频噪声的尖峰上冒出几颗
+	"	float spark = smoothstep(0.972, 1.0, noise(p * 8.0 + vec2(TIME * 0.02)));",
+	"	col += spark * 0.08;",
 	"	ALBEDO = col;",
-	"	EMISSION = col * 0.25;",
+	"	EMISSION = col * 0.12;",
 	"}",
 ]
 
@@ -1119,6 +1207,14 @@ func _build_ice_field() -> void:
 	frozen.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var melted := SurfaceTool.new()
 	melted.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# 湖岸冰架：每格向外多铺 0.20，比冰面 / 融水都低 —— 只在湖沿露出来一圈浅蓝，
+	# 把那圈「格子台阶」收进一圈被雪盖住的薄冰里。
+	var shore := SurfaceTool.new()
+	shore.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# 冰沿：冰面比融水高 0.02，俯视角下这条落差会在接缝处漏出一线雪地（视差缝），
+	# 给每条「冰 → 融水」的边补一小片竖直面，看上去就是冰壳侧壁的厚度。
+	var edge_st := SurfaceTool.new()
+	edge_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var half := CELL * 0.5
 	for k in _water_set.keys():
 		var c := Vector2i(k)
@@ -1131,12 +1227,57 @@ func _build_ice_field() -> void:
 			p + Vector3(-half, 0.0, -half), p + Vector3(-half, 0.0, half),
 			p + Vector3(half, 0.0, half), p + Vector3(half, 0.0, -half),
 			8.0)
+		var sp := Vector3(w.x, SURFACE_Y + 0.012, w.z)
+		var sh := half + 0.20
+		# 只在湖的最外圈铺：内部每一格都铺会在「冰 / 融水」交界处露出一条缝
+		# （两层高度只差 0.012，深度精度不够时会打架），外圈才是需要收边的地方。
+		var edge := false
+		for d in DIRS:
+			if not _is_water(c + d):
+				edge = true
+				break
+		if edge:
+			_add_quad_uv(shore,
+				sp + Vector3(-sh, 0.0, -sh), sp + Vector3(-sh, 0.0, sh),
+				sp + Vector3(sh, 0.0, sh), sp + Vector3(sh, 0.0, -sh),
+				8.0)
+		# 只有冰格的边才需要立墙（融水格没有落差）
+		if _melted.has(c):
+			continue
+		for d in DIRS:
+			if not _melted.has(c + d):
+				continue
+			# 边的中点 = 格心外推半格；边的方向与法线垂直
+			var cx := w.x + float(d.x) * half
+			var cz := w.z + float(d.y) * half
+			var tx := -float(d.y) * half
+			var tz := float(d.x) * half
+			var yb := SURFACE_Y + WATER_Y - 0.012
+			var yt := SURFACE_Y + WATER_Y + 0.021
+			var qa := Vector3(cx - tx, yb, cz - tz)
+			var qb := Vector3(cx - tx, yt, cz - tz)
+			var qc := Vector3(cx + tx, yt, cz + tz)
+			var qd := Vector3(cx + tx, yb, cz + tz)
+			for v in [qa, qb, qc, qa, qc, qd]:
+				edge_st.set_normal(Vector3.UP)
+				edge_st.set_uv(Vector2.ZERO)
+				edge_st.add_vertex(v)
 
 	var root := Node3D.new()
 	root.name = "Water"
 	add_child(root)
+	var shore_mat := StandardMaterial3D.new()
+	shore_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	shore_mat.albedo_color = Color(0.58, 0.78, 0.92)
+	_add_water_surface(root, "IceShore", shore.commit(), shore_mat)
 	_add_water_surface(root, "IceField", frozen.commit(), _ice_mat())
-	# 融水用单独的亮青活水 shader：比冰面暗一档、还会动，一眼就能看出哪半边化了
+	var edge_mat := StandardMaterial3D.new()
+	edge_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	edge_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	# 冰壳侧壁：比冰面亮一档，像是被光照透的那一圈「厚度」
+	edge_mat.albedo_color = Color(0.66, 0.84, 0.95)
+	_add_water_surface(root, "IceWall", edge_st.commit(), edge_mat)
+	# 融水用单独的深青活水 shader：比冰面暗一大档、还会缓缓流动，一眼看出哪块化了
 	_add_water_surface(root, "Meltwater", melted.commit(), _melt_mat())
 
 
