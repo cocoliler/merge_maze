@@ -210,7 +210,7 @@ const KIND_TINT := {
 	Kind.ARROW: Color(1.0, 1.0, 1.0),
 	Kind.CANNON: Color(1.0, 0.84, 0.60),
 	Kind.FROST: Color(0.58, 0.76, 1.0),
-	Kind.TESLA: Color(0.62, 0.52, 1.0),
+	Kind.TESLA: Color(0.95, 0.38, 1.0),
 	Kind.FLAME: Color(1.0, 0.55, 0.30),
 	Kind.POISON: Color(0.62, 0.95, 0.40),
 }
@@ -238,7 +238,7 @@ const DATA := {
 	},
 	Kind.TESLA: {
 		"name": "闪电塔", "cost": 100, "dmg": 19.0, "rate": 0.85, "range": 6.6,
-		"splash": 3.5, "slow": 0.0, "chain": 4, "color": Color(0.62, 0.52, 1.0),
+		"splash": 3.5, "slow": 0.0, "chain": 4, "color": Color(0.95, 0.38, 1.0),
 		"bullet": 20.0, "desc": "链式闪电，弹射多个目标"
 	},
 	Kind.FLAME: {

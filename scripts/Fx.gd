@@ -142,6 +142,144 @@ static func tracer(parent: Node, from: Vector3, to: Vector3, color: Color,
 	return true
 
 
+## 闪电的主色：亮品红。闪电塔的模型（两翼电光珠链）、子弹、电弧、落点爆闪全用这一个色，
+## 玩家一眼就能把「这道电」和「这座塔」对上。
+const BOLT_COLOR := Color(0.96, 0.34, 1.0)
+
+
+## 闪电：从 from 到 to 劈出一条折线电弧，末端由调用方补 bolt_burst()。
+##
+## 和 tracer 的区别不是「更亮」，是**形状**：参考图里的闪电是一条横着劈过去的折线，
+## 所以这里沿路径做中点抖动（抖动方向取「垂直于这条线、且垂直于镜头」的方向，
+## 俯视角下折角最明显），再把每段拼成一条正对镜头的带子。
+##
+## 整条电弧只用一个 SurfaceTool 建一个 mesh：链式闪电一次能跳 4 下，
+## 「每段一个节点」会在开火瞬间多出几十个节点和材质。
+static func bolt(parent: Node, from: Vector3, to: Vector3, color: Color = BOLT_COLOR,
+		width: float = 0.09, duration: float = 0.17, segments: int = 6) -> void:
+	if parent == null:
+		return
+	var dir := to - from
+	if dir.length_squared() < 0.000001:
+		return
+	var view := _cam_pos(parent) - (from + to) * 0.5
+	var perp := dir.cross(view)
+	if perp.length_squared() < 0.0000001:
+		perp = dir.cross(Vector3.UP)
+	if perp.length_squared() < 0.0000001:
+		perp = Vector3.RIGHT
+	perp = perp.normalized()
+	var cam := _cam_pos(parent)
+	var amp := dir.length() * 0.055
+	var pts: Array[Vector3] = [from]
+	for i in range(1, maxi(segments, 2)):
+		var t := float(i) / float(maxi(segments, 2))
+		# sin 包络：两头收拢，中间抖得最厉害 —— 起止点必须精确落在塔口和敌人身上
+		pts.append(from.lerp(to, t) + perp * randf_range(-amp, amp) * sin(t * PI))
+	pts.append(to)
+	# 外圈柔光用加法（在亮背景上也能「发亮」），本体和亮芯用普通混合 ——
+	# 场景是白雪 / 亮草地，加法叠上去会直接烧成白色，电弧反而看不见了。
+	# 普通混合的实心品红线压在白底上依然清楚，这也是参考图的读法（亮芯 + 彩色描边）。
+	if quality > 0.6:
+		_glow_node(parent, _bolt_mesh(pts, width * 2.4, cam),
+				color.lerp(Color(0.62, 0.06, 1.0), 0.55), duration, 0.30, 1.2)
+	# 本体比主色再压深一档：纯主色叠在白底上会偏「粉笔画」，压一点蓝紫才像电
+	_glow_node(parent, _bolt_mesh(pts, width, cam),
+			color.lerp(Color(0.74, 0.08, 1.0), 0.35), duration, 0.98, 1.0, false)
+	_glow_node(parent, _bolt_mesh(pts, width * 0.34, cam),
+			color.lerp(Color.WHITE, 0.78), duration, 1.0, 1.2, false)
+
+
+## 落点爆闪：一团亮光 + 一圈朝外炸开的短电弧（参考图里闪电末端那簇刺）。
+## 和 bolt 一样，整簇短刺也合成一个 mesh。
+static func bolt_burst(parent: Node, pos: Vector3, color: Color = BOLT_COLOR,
+		size: float = 1.0, duration: float = 0.16) -> void:
+	if parent == null:
+		return
+	# 亮点压在中心、半径要小：参考图里落点是一簇尖刺，不是一颗粉色大球
+	flash(parent, pos, color.lerp(Color.WHITE, 0.25), 0.20 * size, duration * 0.7)
+	var cam := _cam_pos(parent)
+	var n := 7 if quality > 0.6 else 4
+	var tips: Array[Vector3] = []
+	for i in n:
+		# 以镜头平面为基准散开：俯视角下看起来就是「贴着地面炸开的一圈短刺」
+		var a := TAU * float(i) / float(n) + randf_range(-0.35, 0.35)
+		var len := (0.55 + randf_range(0.0, 0.30)) * size
+		tips.append(pos + Vector3(cos(a), 0.0, sin(a)) * len)
+	if quality > 0.6:
+		_glow_node(parent, _star_mesh(pos, tips, 0.075 * size, cam),
+				color.lerp(Color(0.62, 0.06, 1.0), 0.55), duration, 0.30, 1.2)
+	_glow_node(parent, _star_mesh(pos, tips, 0.045 * size, cam), color, duration, 0.98, 1.5, false)
+	_glow_node(parent, _star_mesh(pos, tips, 0.020 * size, cam),
+			color.lerp(Color.WHITE, 0.78), duration, 1.0, 1.2, false)
+
+
+## 折线 → 一条正对镜头的带子（每段两个三角形，全部塞进同一个 mesh）
+static func _bolt_mesh(pts: Array[Vector3], width: float, cam: Vector3) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(pts.size() - 1):
+		_bolt_quad(st, pts[i], pts[i + 1], width, cam)
+	return st.commit()
+
+
+## 一簇「从中心射出去的短刺」→ 一个 mesh（每根自己再打一个折，看起来才是电不是针）
+static func _star_mesh(pos: Vector3, tips: Array[Vector3], width: float, cam: Vector3) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for tip in tips:
+		var mid := pos.lerp(tip, 0.55) + Vector3(0.0, randf_range(-0.10, 0.10), 0.0)
+		_bolt_quad(st, pos, mid, width, cam)
+		_bolt_quad(st, mid, tip, width * 0.7, cam)
+	return st.commit()
+
+
+static func _bolt_quad(st: SurfaceTool, a: Vector3, b: Vector3, width: float, cam: Vector3) -> void:
+	var side := (b - a).cross(cam - (a + b) * 0.5)
+	if side.length_squared() < 0.0000001:
+		side = (b - a).cross(Vector3.UP)
+	if side.length_squared() < 0.0000001:
+		return
+	side = side.normalized() * width * 0.5
+	st.add_vertex(a - side)
+	st.add_vertex(b - side)
+	st.add_vertex(b + side)
+	st.add_vertex(a - side)
+	st.add_vertex(b + side)
+	st.add_vertex(a + side)
+
+
+## 发光带子的节点 + 淡出动画（bolt / bolt_burst 共用）
+##
+## add_blend=false 走普通 alpha 混合：雪地 / 亮草地这类高亮背景上，加法混合会直接烧成
+## 一片白，彩色电弧反而「消失」；实心色带压在白底上才读得出是品红。
+## 外圈柔光仍然用加法 —— 它的作用就是「让画面亮起来」，烧白也无所谓。
+static func _glow_node(parent: Node, mesh: ArrayMesh, color: Color,
+		duration: float, alpha: float, energy: float, add_blend: bool = true) -> void:
+	if mesh == null or mesh.get_surface_count() == 0:
+		return
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(color.r, color.g, color.b, clampf(alpha, 0.0, 1.0))
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if add_blend:
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.emission_enabled = true
+	mat.emission = color
+	mat.emission_energy_multiplier = energy
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	var tw := mi.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(mat, "albedo_color:a", 0.0, duration)
+	tw.chain().tween_callback(mi.queue_free)
+
+
 ## tracer 的底层实现：手搓一条正对镜头的发光带子。
 static func _ribbon(parent: Node, from: Vector3, to: Vector3, color: Color,
 		width: float, duration: float, alpha: float, energy: float) -> bool:

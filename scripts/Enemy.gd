@@ -1982,9 +1982,9 @@ func _update_tint() -> void:
 			_mat.emission = Color(0.30, 0.60, 1.0)
 			_mat.emission_energy_multiplier = 0.5
 	elif _shock_timer > 0.0:
-		# 感电：淡紫色，提示「喷火塔打它会引爆」
-		_mat.albedo_color = Color(0.80, 0.72, 1.0)
-		_mat.emission = Color(0.60, 0.42, 1.0)
+		# 感电：品红偏亮（和闪电塔的电弧同色），提示「喷火塔打它会引爆」
+		_mat.albedo_color = Color(1.0, 0.74, 1.0)
+		_mat.emission = Color(0.92, 0.30, 1.0)
 		_mat.emission_energy_multiplier = 0.75
 	elif _bleed_timer > 0.0:
 		# 流血：暗红，和中毒用颜色区分开

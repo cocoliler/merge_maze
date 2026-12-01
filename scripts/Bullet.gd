@@ -16,6 +16,7 @@ var src_level: int = 1          # 发射这发子弹的塔等级（用于命中�
 var src_mutation: String = ""   # 发射这发子弹的塔的变异 id（决定要不要放序列帧特效）
 var _hit_targets: Array = []
 var _last_pos := Vector3.ZERO
+var _origin := Vector3.ZERO      # 出膛位置：闪电塔拿它当电弧的起点
 var _mat: StandardMaterial3D
 
 ## 毒瓶的抛物线：飞行高度 = 起点到落点的直线插值 + 一个正弦拱起。
@@ -43,6 +44,7 @@ func configure(t, dmg: float, spl: float, slw: float, st: float, crit: bool, sp:
 	src_kind = kind
 	src_level = lvl
 	src_mutation = mut
+	_origin = global_position
 	if is_instance_valid(t):
 		_last_pos = t.global_position + Vector3(0.0, 0.7, 0.0)
 	# 毒瓶走抛物线：把起点高度和总距离记下来，_process 里按进度补一个拱
@@ -86,14 +88,20 @@ func _build() -> void:
 	m.rings = 5
 	var mi := MeshInstance3D.new()
 	mi.mesh = m
+	# 闪电塔的弹体只存在一帧（瞬时命中），就是枪口那一小团品红电光；
+	# 其余塔沿用原色，暴击偏橙。
+	var tesla := src_kind == TowerData.Kind.TESLA
 	_mat = StandardMaterial3D.new()
 	_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_mat.albedo_color = Color(1.0, 0.85, 0.35) if is_crit else Color(1.0, 0.95, 0.80)
+	if tesla:
+		_mat.albedo_color = Fx.BOLT_COLOR.lerp(Color.WHITE, 0.45)
+	else:
+		_mat.albedo_color = Color(1.0, 0.85, 0.35) if is_crit else Color(1.0, 0.95, 0.80)
 	_mat.emission_enabled = true
 	_mat.emission = _mat.albedo_color
-	_mat.emission_energy_multiplier = 1.2
+	_mat.emission_energy_multiplier = 1.2 if not tesla else 2.4
 	# 可选贴图：res://textures/bullet.png
-	if TextureLib.dress(_mat, "bullet"):
+	if TextureLib.dress(_mat, "bullet") and not tesla:
 		_mat.emission_energy_multiplier = 0.6
 	mi.material_override = _mat
 	add_child(mi)
@@ -106,7 +114,8 @@ func _build() -> void:
 	trail.mesh = tm
 	var tmat := StandardMaterial3D.new()
 	tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	tmat.albedo_color = Color(1.0, 0.7, 0.3, 0.35)
+	tmat.albedo_color = (Color(Fx.BOLT_COLOR.r, Fx.BOLT_COLOR.g, Fx.BOLT_COLOR.b, 0.40)
+		if tesla else Color(1.0, 0.7, 0.3, 0.35))
 	tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	trail.material_override = tmat
 	trail.position = Vector3(0.0, 0.0, 0.35)
@@ -280,6 +289,13 @@ func _process(delta: float) -> void:
 		dest = target.global_position + Vector3(0.0, 0.7, 0.0)
 		_last_pos = dest
 
+	# 闪电塔是**瞬时**攻击：出膛当帧就劈到目标，弹体只存在一帧。
+	# 不这样的话，电弧只能在光球飞到位（约 0.3 秒）之后才画得出来 ——
+	# 玩家看到的会是「先一颗球慢慢飞，到了才凭空亮起一道电」，完全不是闪电。
+	if src_kind == TowerData.Kind.TESLA:
+		_hit(dest)
+		return
+
 	var dir := dest - global_position
 	var dist := dir.length()
 	var step := speed * delta
@@ -324,18 +340,23 @@ func _arrow_trail(delta: float, dir: Vector3) -> void:
 
 func _hit(pos: Vector3) -> void:
 	if chain > 0:
-		# 链式闪电：命中当前目标后，跳到附近最近的未命中敌人
+		# 链式闪电：命中当前目标后，跳到附近最近的未命中敌人。
+		# 每一跳都从「上一跳的落点」劈一道电弧过去，落点再炸一簇电火花 ——
+		# 玩家能顺着电弧看清它这次一共电到了哪几只。
 		var current = target if is_instance_valid(target) else null
 		var jumped := 0
+		var from := _origin
 		while current != null and jumped < chain:
+			var at: Vector3 = current.global_position + Vector3(0.0, 0.7, 0.0)
 			_deal(current)
 			_hit_targets.append(current)
-			Fx.flash(get_parent(), current.global_position, Color(0.62, 0.52, 1.0), 0.3, 0.12)
+			Fx.bolt(get_parent(), from, at, Fx.BOLT_COLOR, 0.075 if jumped == 0 else 0.06, 0.17)
+			Fx.bolt_burst(get_parent(), at, Fx.BOLT_COLOR, 1.0 if jumped == 0 else 0.8, 0.15)
+			from = at
 			jumped += 1
 			# 弹射距离不能用 splash：弹射塔没有任何溅射，splash=0 会导致永远跳不出去
 			current = _nearest_enemy_except(current, maxf(splash, 3.2))
 		Sound.play("explosion")
-		_spawn_flash(pos)
 		queue_free()
 		return
 
@@ -487,6 +508,11 @@ func _nearest_enemy_except(from: Node3D, radius: float):
 
 
 func _spawn_flash(pos: Vector3) -> void:
+	# 闪电塔（只有链数为 0 的极端情况才会走到这里）：塔口劈到命中点
+	if src_kind == TowerData.Kind.TESLA:
+		Fx.bolt(get_parent(), _origin, pos, Fx.BOLT_COLOR)
+		Fx.bolt_burst(get_parent(), pos, Fx.BOLT_COLOR)
+		return
 	# 箭塔命中：一小簇白色火星 + 一圈细冲击环，见 _spawn_arrow_hit()
 	if src_kind == TowerData.Kind.ARROW:
 		_spawn_arrow_hit(pos)

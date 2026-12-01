@@ -704,7 +704,8 @@ func _shoot(target) -> void:
 	_recoil = 1.0
 	Sound.play("shoot")
 	# 开火表现按塔分派：箭塔是四层「弩臂弹弦」，喷火塔在枪口补一记点火光，
-	# 其余（炮塔 / 电塔 / 毒瓶 / 弩车）仍用原来那颗暖白小球。
+	# 闪电塔是枪口一小团品红电光（电弧本体由 Bullet 沿路径劈出去），
+	# 其余（炮塔 / 毒瓶 / 弩车）仍用原来那颗暖白小球。
 	# 注意：毒瓶塔必须落进 else，别被下面的 else-if 漏掉。
 	if kind == Kind.ARROW:
 		_spawn_arrow_shot_fx(muzzle, target, is_crit)
@@ -714,6 +715,8 @@ func _shoot(target) -> void:
 		if md.has("tint"):
 			col = col.lerp(md["tint"] as Color, 0.45)
 		Fx.flash(get_parent(), muzzle, col, 0.34, 0.12)
+	elif kind == Kind.TESLA:
+		Fx.flash(get_parent(), muzzle, Fx.BOLT_COLOR.lerp(Color.WHITE, 0.30), 0.28, 0.10)
 	else:
 		Fx.flash(get_parent(), muzzle, Color(1.0, 0.9, 0.5), 0.22, 0.08)
 
