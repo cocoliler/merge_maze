@@ -1966,7 +1966,7 @@ func show_end(win: bool, next_map_id: String = "") -> void:
 		end_title.add_theme_color_override("font_color", Color(0.45, 1.0, 0.60))
 		var extra := ""
 		if next_map_id != "":
-			extra = "\n东侧的裂口后面是「%s」，潮水还没退干净。\n新地图的焰心与金币会重置。" % MapDefs.name_of(next_map_id)
+			extra = "\n古道的尽头是「%s」—— 新的战场。\n新地图的焰心与金币会重置。" % MapDefs.name_of(next_map_id)
 		end_sub.text = "终焉水晶仍在呼吸。\n你守住了全部 %d 波蚀潮，剩余焰心（生命）：%d%s\n可继续挑战「余潮」无尽模式！" % [Waves.TOTAL, GameState.lives, extra]
 		end_btn2.visible = true
 		end_btn_next.visible = next_map_id != ""

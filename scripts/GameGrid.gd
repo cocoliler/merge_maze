@@ -138,6 +138,78 @@ const MELT_SHADER := [
 	"}",
 ]
 
+## 熔岩着色器：暗红结壳 + 橙红熔流 + 亮黄裂缝，三层都靠世界坐标噪声算，
+## 所以整片湖是一整块连续流动的熔岩，不会看出「一格一块」的接缝。
+## 自发光开到 1.0：熔岩是这张图的唯一光源感来源，靠环境泛光把它晕开。
+const LAVA_SHADER := [
+	"shader_type spatial;",
+	"render_mode unshaded, cull_disabled;",
+	"uniform vec3 crust_col : source_color = vec3(0.27, 0.075, 0.025);",
+	"uniform vec3 deep_col : source_color = vec3(0.85, 0.22, 0.030);",
+	"uniform vec3 hot_col : source_color = vec3(1.0, 0.66, 0.13);",
+	"uniform float glow : hint_range(0.0, 3.0) = 1.0;",
+	"varying vec3 wp;",
+	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
+	"float noise(vec2 p) {",
+	"	vec2 i = floor(p);",
+	"	vec2 f = fract(p);",
+	"	f = f * f * (3.0 - 2.0 * f);",
+	"	float a = hash(i);",
+	"	float b = hash(i + vec2(1.0, 0.0));",
+	"	float c = hash(i + vec2(0.0, 1.0));",
+	"	float d = hash(i + vec2(1.0, 1.0));",
+	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
+	"}",
+	"void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }",
+	"void fragment() {",
+	# 两层噪声反向缓慢漂移：一层管结壳的大块，一层管细碎的流动
+	"	vec2 p = wp.xz * 0.72;",
+	"	float n1 = noise(p + vec2(TIME * 0.13, TIME * 0.05));",
+	"	float n2 = noise(p * 2.4 - vec2(TIME * 0.07, TIME * 0.11));",
+	"	float n = n1 * 0.62 + n2 * 0.38;",
+	"	vec3 col = mix(crust_col, deep_col, smoothstep(0.14, 0.38, n));",
+	"	col = mix(col, hot_col, smoothstep(0.58, 0.84, n));",
+	# 窄带等值线 = 熔岩里最亮的那几道裂缝，随噪声一起流动
+	"	float vein = smoothstep(0.44, 0.51, n) * (1.0 - smoothstep(0.58, 0.66, n));",
+	"	col = mix(col, hot_col * 1.12, vein * 0.70);",
+	"	ALBEDO = col;",
+	"	EMISSION = col * glow;",
+	"}",
+]
+
+## 火山灰地面：一层世界坐标噪声压出明暗，再叠两组正弦交线当细裂纹。
+## 为什么不用草皮瓦片染色：Kenney 的草皮本身是绿的，乘上灰红色只会得到一层脏橄榄绿，
+## 火山图需要的是「干、暗、有裂缝的灰」，只能换几何 + 着色器。
+const ASH_SHADER := [
+	"shader_type spatial;",
+	"uniform vec3 ash_a : source_color = vec3(0.30, 0.275, 0.27);",
+	"uniform vec3 ash_b : source_color = vec3(0.19, 0.17, 0.17);",
+	"varying vec3 wp;",
+	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
+	"float noise(vec2 p) {",
+	"	vec2 i = floor(p);",
+	"	vec2 f = fract(p);",
+	"	f = f * f * (3.0 - 2.0 * f);",
+	"	float a = hash(i);",
+	"	float b = hash(i + vec2(1.0, 0.0));",
+	"	float c = hash(i + vec2(0.0, 1.0));",
+	"	float d = hash(i + vec2(1.0, 1.0));",
+	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
+	"}",
+	"void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }",
+	"void fragment() {",
+	"	vec2 p = wp.xz;",
+	"	float n = noise(p * 0.55) * 0.62 + noise(p * 1.9) * 0.38;",
+	"	vec3 col = mix(ash_b, ash_a, smoothstep(0.22, 0.82, n));",
+	"	float c1 = abs(sin(p.x * 1.35 + sin(p.y * 1.1) * 2.4));",
+	"	float c2 = abs(sin(p.y * 1.18 + sin(p.x * 0.9) * 2.1));",
+	"	float crack = smoothstep(0.10, 0.0, c1) * smoothstep(0.10, 0.0, c2);",
+	"	col = mix(col, ash_b * 0.72, crack * 0.8);",
+	"	ALBEDO = col;",
+	"	ROUGHNESS = 1.0;",
+	"}",
+]
+
 ## 冻湖着色器：大片青蓝冰面 + 两层交错的白色裂纹，比河流的流动波纹更适合冰。
 const ICE_SHADER := [
 	"shader_type spatial;",
@@ -193,6 +265,7 @@ var path_cells: Array[Vector2i] = []  # 所有 lane 的并集（路径格不可�
 var _path_set := {}                   # path_cells 的快速索引
 var _water_set := {}                  # 水域格（不可建塔 / 不可装饰）
 var _melted := {}                     # 其中的「融水」格：不铺冰面，改铺流动水面
+var _lava_set := {}                   # 熔岩格（地形表 "L"）：不可建塔 / 不可装饰，但不属于水域
 var _decor := {}                      # 格子 -> "R" 岩壁 / "T" 树丛 / "P" 占位道具
 ## 破冰小径：从雪径分岔、直插冰湖的窄道，**只有碎冰者会走**（普通怪仍然沿 lane）。
 ## 它同时会挡掉布防台和装饰，保证这条道永远是通的。
@@ -260,6 +333,7 @@ func _ready() -> void:
 		if not lane.is_empty():
 			spawns.append(lane[0])
 	_water_set = _make_water_cells()
+	_lava_set = _make_lava_cells()
 	_decor = _make_decor()
 	build_slots = _make_build_slots()
 	_slot_set.clear()
@@ -268,6 +342,7 @@ func _ready() -> void:
 	_max_hp = maxi(GameState.START_LIVES, GameState.lives)
 	_build_ground()
 	_build_water()
+	_build_lava()
 	_build_roads()
 	_build_breach_paths()
 	_build_bridges()
@@ -439,6 +514,28 @@ func _is_water(c: Vector2i) -> bool:
 	return _water_set.has(c)
 
 
+## 熔岩格：地形表里的 "L"。和冰湖的 I / W **刻意分开**：
+## 熔岩只是「发光地板 + 障碍」，不是水域 —— 不生成桥、不算 has_water()、
+## 不会让波次里冒出碎冰者 / 霜崽，只是不能建塔、不能长石头。
+func _make_lava_cells() -> Dictionary:
+	var out := {}
+	for y in range(mini(_decor_map.size(), ROWS)):
+		var row := str(_decor_map[y])
+		for x in range(mini(row.length(), COLS)):
+			if row[x] == "L":
+				out[Vector2i(x, y)] = true
+	return out
+
+
+func _is_lava(c: Vector2i) -> bool:
+	return _lava_set.has(c)
+
+
+## 这张图有没有熔岩（目前只用于调试打印 / 以后给熔岩怪用）
+func has_lava() -> bool:
+	return not _lava_set.is_empty()
+
+
 ## 这张图有没有水域（决定波次里要不要放会破冰的敌人）
 func has_water() -> bool:
 	return not _water_set.is_empty()
@@ -461,12 +558,12 @@ func _make_decor() -> Dictionary:
 				continue
 			var c := Vector2i(x, y)
 			# 破冰小径上不长石头 / 树：碎冰者得能顺着它走到岸边
-			if is_home(c) or is_path(c) or _is_water(c) or spawns.has(c) or _breach_set.has(c):
+			if is_home(c) or is_path(c) or _is_water(c) or _is_lava(c) or spawns.has(c) or _breach_set.has(c):
 				continue
 			out[c] = ch
 	for p in _props:
 		var c := Vector2i(p.get("cell", Vector2i(-1, -1)))
-		if not in_bounds(c) or is_home(c) or is_path(c) or _is_water(c) or spawns.has(c):
+		if not in_bounds(c) or is_home(c) or is_path(c) or _is_water(c) or _is_lava(c) or spawns.has(c):
 			continue
 		out[c] = "P"
 	return out
@@ -537,12 +634,12 @@ func _is_slot_candidate(c: Vector2i) -> bool:
 	# 破冰小径也要留空：塔摆在上面挡的是碎冰者唯一的下水口
 	if _breach_set.has(c):
 		return false
-	if _is_water(c) or _decor.has(c):
+	if _is_water(c) or _is_lava(c) or _decor.has(c):
 		return false
-	# 河岸不放布防台：离水面 SLOT_WATER_GAP 格以内（含斜角）全部排除
+	# 河岸 / 熔岩边缘不放布防台：离水面 SLOT_WATER_GAP 格以内（含斜角）全部排除
 	for dy in range(-SLOT_WATER_GAP, SLOT_WATER_GAP + 1):
 		for dx in range(-SLOT_WATER_GAP, SLOT_WATER_GAP + 1):
-			if _is_water(c + Vector2i(dx, dy)):
+			if _is_water(c + Vector2i(dx, dy)) or _is_lava(c + Vector2i(dx, dy)):
 				return false
 	# 8 邻域里也不能有路面：斜对角的格子一样算「贴着路」，塔摆上去还是会显得挤
 	for dy in range(-1, 2):
@@ -586,9 +683,9 @@ func _build_ground() -> void:
 	root.name = "Ground"
 	add_child(root)
 
-	# 冰原图（ground = "snow"）：草地瓦片换成一块压平的雪面 ——
-	# Kenney 的草皮是绿的，靠 albedo 相乘染不成雪白，只能换几何 + 换材质。
-	var snow: bool = str(map_def.get("ground", "grass")) == "snow"
+	# 地面纹理：grass = Kenney 草皮（默认）/ snow = 雪面 / ash = 火山灰。
+	# snow 和 ash 都是「一块压平的平面 + 世界坐标着色器」，因为草皮怎么染色都变不成雪白或灰黑。
+	var ground_kind := str(map_def.get("ground", "grass"))
 
 	# kind -> Array[ {mesh, mat, rel, instances: Array[Transform3D]} ]
 	var kinds := {}
@@ -597,7 +694,12 @@ func _build_ground() -> void:
 			var c := Vector2i(x, y)
 			var kind := _tile_for(c)
 			if not kinds.has(kind):
-				kinds[kind] = _collect_snow_tile() if (snow and kind == "tile") else _collect_tile_meshes(kind)
+				if kind == "tile" and ground_kind == "snow":
+					kinds[kind] = _collect_snow_tile()
+				elif kind == "tile" and ground_kind == "ash":
+					kinds[kind] = _collect_ash_tile()
+				else:
+					kinds[kind] = _collect_tile_meshes(kind)
 			# 瓦片按「底面」摆放（cell_to_world 给的是顶面高度，这里要退回到 GROUND_Y）
 			var w := cell_to_world(c)
 			var cell_tf := Transform3D(
@@ -654,20 +756,35 @@ func _tile_tint(kind: String) -> Variant:
 	return null
 
 
-## 雪地瓦片：不用 GLB，直接给每格铺一块 1×1 平面（乘 SCALE 后正好 2×2 = 一格），
-## 顶面落在 SURFACE_Y。雪面着色器用「世界坐标」算噪声，格子之间不会出现接缝。
-func _collect_snow_tile() -> Array:
+## 平面地面瓦片（雪 / 火山灰共用）：不用 GLB，每格铺一块 1×1 平面（乘 SCALE 后正好 2×2），
+## 顶面落在 SURFACE_Y。着色器用「世界坐标」算噪声，格子之间不会出现接缝。
+func _collect_flat_tile(shader_lines: Array, params: Dictionary = {}) -> Array:
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(CELL / ModelLib.SCALE, CELL / ModelLib.SCALE)
 	var sh := Shader.new()
-	sh.code = "\n".join(SNOW_SHADER)
+	sh.code = "\n".join(shader_lines)
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
+	for k in params:
+		mat.set_shader_parameter(k, params[k])
 	return [{
 		"mesh": pm, "mat": mat,
 		"rel": Transform3D(Basis(), Vector3(0.0, (SURFACE_Y - GROUND_Y) / ModelLib.SCALE, 0.0)),
 		"instances": [],
 	}]
+
+
+func _collect_snow_tile() -> Array:
+	return _collect_flat_tile(SNOW_SHADER)
+
+
+## 火山灰地面：颜色可以由地图 palette 的 ash_a / ash_b 覆盖
+func _collect_ash_tile() -> Array:
+	var pal: Dictionary = map_def.get("palette", {})
+	return _collect_flat_tile(ASH_SHADER, {
+		"ash_a": pal.get("ash_a", Color(0.30, 0.275, 0.27)),
+		"ash_b": pal.get("ash_b", Color(0.19, 0.17, 0.17)),
+	})
 
 
 ## 收集某瓦片模型的所有 mesh（含相对偏移与材质），返回 info 字典数组
@@ -704,8 +821,10 @@ func _tile_for(c: Vector2i) -> String:
 	# 入口格也换成草地，边界岩墙在这里留一个「城门」，出生踏板才看得见
 	if spawns.has(c):
 		return "tile"
-	# 河床：草瓦片打底，水与河岸由 _build_water 铺在上面
+	# 河床 / 熔岩：草瓦片打底，水与河岸 / 熔岩面由 _build_water / _build_lava 铺在上面
 	if _is_water(c):
+		return "tile"
+	if _is_lava(c):
 		return "tile"
 	var d := decor_at(c)
 	if d == "R":
@@ -889,6 +1008,65 @@ func _build_water() -> void:
 		_build_river_water()
 	else:
 		_build_ice_field()
+
+
+## 熔岩面（逐格 "L"）：和冻湖一样逐格铺方片，但只用一个 shader、一整块 mesh。
+## 熔岩比地面高一点点：俯视角下能看出湖面「浮」在地面上，又不会和路抢深度。
+func _build_lava() -> void:
+	if _lava_set.is_empty():
+		return
+	var half := CELL * 0.5
+	# 结壳边：每格比熔岩面再外扩一点、压得更低，只在湖的外沿露出来，
+	# 把那圈「格子台阶」的边缘包进一圈焦黑的岩壳里，湖才像被烧出来的坑。
+	var rim := SurfaceTool.new()
+	rim.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in _lava_set.keys():
+		var c := Vector2i(k)
+		var w := cell_to_world(c)
+		var p := Vector3(w.x, SURFACE_Y + WATER_Y + 0.015, w.z)
+		var rh := half + 0.22
+		_add_quad_uv(rim,
+			p + Vector3(-rh, 0.0, -rh), p + Vector3(-rh, 0.0, rh),
+			p + Vector3(rh, 0.0, rh), p + Vector3(rh, 0.0, -rh),
+			8.0)
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in _lava_set.keys():
+		var c := Vector2i(k)
+		var w := cell_to_world(c)
+		var p := Vector3(w.x, SURFACE_Y + WATER_Y + 0.04, w.z)
+		_add_quad_uv(st,
+			p + Vector3(-half, 0.0, -half), p + Vector3(-half, 0.0, half),
+			p + Vector3(half, 0.0, half), p + Vector3(half, 0.0, -half),
+			8.0)
+	var root := Node3D.new()
+	root.name = "Lava"
+	add_child(root)
+	var rim_mi := MeshInstance3D.new()
+	rim_mi.name = "LavaCrust"
+	rim_mi.mesh = rim.commit()
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.albedo_color = Color(0.13, 0.06, 0.05)
+	rim_mat.roughness = 1.0
+	rim_mi.material_override = rim_mat
+	rim_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(rim_mi)
+	_add_water_surface(root, "LavaField", st.commit(), _lava_mat())
+
+
+## 熔岩材质：颜色可以由地图 palette 的 lava_* 三项覆盖，默认就是参考图那种橙红。
+func _lava_mat() -> ShaderMaterial:
+	var pal: Dictionary = map_def.get("palette", {})
+	var sh := Shader.new()
+	sh.code = "\n".join(LAVA_SHADER)
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	m.set_shader_parameter("crust_col", pal.get("lava_crust", Color(0.20, 0.05, 0.02)))
+	m.set_shader_parameter("deep_col", pal.get("lava", Color(0.85, 0.22, 0.03)))
+	m.set_shader_parameter("hot_col", pal.get("lava_hot", Color(1.0, 0.66, 0.13)))
+	m.set_shader_parameter("glow", float(pal.get("lava_glow", 1.0)))
+	return m
 
 
 ## 河面：沿河心生成一条带状 mesh（比逐格铺贴片更顺，也不会出现同格重叠的 z-fighting）。
@@ -1659,6 +1837,8 @@ func _build_props() -> void:
 				_build_crystal(root, base)
 			"spike":
 				_build_ice_spikes(root, base)
+			"brazier":
+				_build_brazier(root, base)
 			_:
 				_build_placeholder_pad(root, base)
 
@@ -1736,6 +1916,68 @@ func _build_obelisk(root: Node3D, base: Vector3) -> void:
 	light.light_energy = 1.4
 	light.omni_range = 8.0
 	light.position = base + Vector3(0.0, y + 0.6, 0.0)
+	root.add_child(light)
+
+
+## 熔岩香炉：暗红陶罐 + 金边 + 一簇自发光火苗，对应参考图里湖岸那两只红金器皿。
+## 纯几何体占位；火光用一盏小点光源照亮脚下一圈地面，昼夜都能看见。
+func _build_brazier(root: Node3D, base: Vector3) -> void:
+	var pot := MeshInstance3D.new()
+	var pm := CylinderMesh.new()
+	pm.top_radius = 0.58
+	pm.bottom_radius = 0.34
+	pm.height = 0.72
+	pm.radial_segments = 10
+	pot.mesh = pm
+	var pot_mat := StandardMaterial3D.new()
+	pot_mat.albedo_color = Color(0.46, 0.15, 0.12)
+	pot_mat.roughness = 0.9
+	pot.material_override = pot_mat
+	pot.position = base + Vector3(0.0, 0.36, 0.0)
+	root.add_child(pot)
+
+	var rim := MeshInstance3D.new()
+	var rm := CylinderMesh.new()
+	rm.top_radius = 0.66
+	rm.bottom_radius = 0.58
+	rm.height = 0.13
+	rm.radial_segments = 10
+	rim.mesh = rm
+	rim.material_override = _flat_mat(Color(0.86, 0.62, 0.24), 0.22)
+	rim.position = base + Vector3(0.0, 0.78, 0.0)
+	root.add_child(rim)
+
+	# 罐口那一团熔金 + 尖火苗：两段几何体，远看就是一小丛火
+	var coal := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.40
+	sm.height = 0.40
+	sm.radial_segments = 8
+	sm.rings = 4
+	coal.mesh = sm
+	coal.scale = Vector3(1.0, 0.45, 1.0)
+	coal.material_override = _flat_mat(Color(1.0, 0.62, 0.16), 1.8)
+	coal.position = base + Vector3(0.0, 0.86, 0.0)
+	coal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(coal)
+
+	var flame := MeshInstance3D.new()
+	var fm := CylinderMesh.new()
+	fm.top_radius = 0.0
+	fm.bottom_radius = 0.26
+	fm.height = 0.62
+	fm.radial_segments = 6
+	flame.mesh = fm
+	flame.material_override = _flat_mat(Color(1.0, 0.86, 0.38), 2.2)
+	flame.position = base + Vector3(0.0, 1.20, 0.0)
+	flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(flame)
+
+	var light := OmniLight3D.new()
+	light.light_color = Color(1.0, 0.55, 0.20)
+	light.light_energy = 1.3
+	light.omni_range = 6.5
+	light.position = base + Vector3(0.0, 1.0, 0.0)
 	root.add_child(light)
 
 
