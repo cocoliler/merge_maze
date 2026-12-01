@@ -85,13 +85,16 @@ const FLOW_ARROW_COUNT := 64
 const FLOW_SPEED := 3.0               # 箭头滚动速度（格 / 秒）
 const FLOW_Y := 0.14                  # 箭头离地高度（压在路面之上，避免 z-fighting）
 
-## 雪面着色器：两层不同频率的噪声混出「压实雪 + 阴影处偏蓝」的质感。
-## 关键点是噪声取**世界坐标**（MODEL_MATRIX * VERTEX），而不是每格各自的 UV ——
-## 否则 588 块独立平面会各自重复一张噪声图，格子边界上能看出明显的接缝。
-const SNOW_SHADER := [
+## 草地着色器（裂谷这张图的地面）：Kenney 的草皮贴图就是一块纯绿，俯视角拉近是一片绿板。
+## 这里保留瓦片几何（那圈斜切边是「地砖」立体感的来源），只把材质换成程序化草皮：
+## 大块深浅 → 干黄斑 → 顺风向拉长的草叶纹 → 细颗粒，最后用高度场差分扰动法线做微凹凸。
+## palette.grass 仍然作为 tint 乘在基础色上，换图要调色不用改代码。
+const GRASS_SHADER := [
 	"shader_type spatial;",
-	"uniform vec3 snow_a : source_color = vec3(0.74, 0.87, 1.0);",
-	"uniform vec3 snow_b : source_color = vec3(0.47, 0.66, 0.92);",
+	"uniform vec3 grass_a : source_color = vec3(0.44, 0.80, 0.62);",
+	"uniform vec3 grass_b : source_color = vec3(0.30, 0.62, 0.46);",
+	"uniform vec3 grass_dry : source_color = vec3(0.62, 0.72, 0.42);",
+	"uniform vec3 tint : source_color = vec3(1.0, 1.0, 1.0);",
 	"varying vec3 wp;",
 	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
 	"float noise(vec2 p) {",
@@ -104,12 +107,101 @@ const SNOW_SHADER := [
 	"	float d = hash(i + vec2(1.0, 1.0));",
 	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
 	"}",
+	"float fbm(vec2 p) {",
+	"	float v = 0.0;",
+	"	float a = 0.5;",
+	"	for (int i = 0; i < 4; i++) {",
+	"		v += a * noise(p);",
+	"		p *= 2.03;",
+	"		a *= 0.5;",
+	"	}",
+	"	return v;",
+	"}",
+	# 高度场只负责法线，不参与颜色：两层就够，省一半采样
+	"float grass_h(vec2 p) { return noise(p * 2.4) * 0.62 + noise(p * 6.8) * 0.38; }",
 	"void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }",
 	"void fragment() {",
-	"	float n = noise(wp.xz * 0.32) * 0.62 + noise(wp.xz * 1.35) * 0.38;",
-	"	vec3 col = mix(snow_b, snow_a, smoothstep(0.22, 0.86, n));",
+	"	vec2 p = wp.xz;",
+	# 大块深浅：低频 fbm 决定「这块草长得旺、那块稀」
+	"	float big = fbm(p * 0.30 + vec2(3.7, 8.1));",
+	"	vec3 col = mix(grass_b, grass_a, smoothstep(0.28, 0.76, big));",
+	# 干黄斑：再稀一点的噪声，乘 0.32 只做点缀
+	"	float dry = smoothstep(0.60, 0.82, fbm(p * 0.45 + vec2(11.3, 2.9)));",
+	"	col = mix(col, grass_dry, dry * 0.32);",
+	# 草叶纹：沿一条方向拉长的高频噪声，两个方向混，避免等距条纹
+	"	float blade = noise(vec2(p.x * 7.5, p.y * 1.2) + vec2(2.0, 7.0)) * 0.6",
+	"		+ noise(vec2(p.x * 1.2, p.y * 7.5) + vec2(9.0, 1.0)) * 0.4;",
+	"	col *= 0.88 + 0.24 * blade;",
+	# 细颗粒：压一点对比，别让近景像色块
+	"	col *= 0.94 + 0.12 * noise(p * 13.0);",
+	# 微凹凸：高度场差分成法线（世界 → 视图空间，fragment 里的 NORMAL 是视图空间）
+	"	float e = 0.05;",
+	"	float h0 = grass_h(p);",
+	"	vec3 nrm = normalize(vec3(",
+	"		(h0 - grass_h(p + vec2(e, 0.0))) * 0.45,",
+	"		1.0,",
+	"		(h0 - grass_h(p + vec2(0.0, e))) * 0.45));",
+	"	NORMAL = normalize((VIEW_MATRIX * vec4(nrm, 0.0)).xyz);",
+	"	ALBEDO = col * tint;",
+	"	ROUGHNESS = 0.95;",
+	"}",
+]
+
+## 雪面着色器：风蚀雪脊 + 压实雪斑 + 细雪粒 + 高光冰晶，再用高度场差分做微凹凸。
+## 关键点是噪声取**世界坐标**（MODEL_MATRIX * VERTEX），而不是每格各自的 UV ——
+## 否则 588 块独立平面会各自重复一张噪声图，格子边界上能看出明显的接缝。
+## 旧版只有两层噪声，放大是一片糊开的白蓝色，像没对焦；现在加了高频层才"踩得住"近景。
+const SNOW_SHADER := [
+	"shader_type spatial;",
+	"uniform vec3 snow_a : source_color = vec3(0.80, 0.91, 1.0);",
+	"uniform vec3 snow_b : source_color = vec3(0.55, 0.72, 0.95);",
+	"uniform vec3 snow_deep : source_color = vec3(0.40, 0.58, 0.86);",
+	"varying vec3 wp;",
+	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
+	"float noise(vec2 p) {",
+	"	vec2 i = floor(p);",
+	"	vec2 f = fract(p);",
+	"	f = f * f * (3.0 - 2.0 * f);",
+	"	float a = hash(i);",
+	"	float b = hash(i + vec2(1.0, 0.0));",
+	"	float c = hash(i + vec2(0.0, 1.0));",
+	"	float d = hash(i + vec2(1.0, 1.0));",
+	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
+	"}",
+	"float fbm(vec2 p) {",
+	"	float v = 0.0;",
+	"	float a = 0.5;",
+	"	for (int i = 0; i < 4; i++) {",
+	"		v += a * noise(p);",
+	"		p *= 2.03;",
+	"		a *= 0.5;",
+	"	}",
+	"	return v;",
+	"}",
+	"float snow_h(vec2 p) { return noise(p * 3.2) * 0.62 + noise(p * 8.0) * 0.38; }",
+	"void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }",
+	"void fragment() {",
+	"	vec2 p = wp.xz;",
+	# 风蚀雪脊：把一个方向的频率压扁，噪声就变成顺风生长的一道道雪垄
+	"	float drift = fbm(vec2(p.x * 0.11 + p.y * 0.04, p.y * 0.26) + vec2(4.2, 1.1));",
+	"	vec3 col = mix(snow_b, snow_a, smoothstep(0.30, 0.82, drift));",
+	# 压实雪 / 阴影：中频噪声压深一点，避免整片一个亮度
+	"	float pack = fbm(p * 1.25 + vec2(6.1, 3.3));",
+	"	col = mix(col, snow_deep, smoothstep(0.58, 0.90, pack) * 0.30);",
+	# 细雪粒
+	"	col *= 0.955 + 0.09 * noise(p * 11.0);",
+	# 冰晶反光：稀疏的高频尖峰，静态的亮点像雪面在闪
+	"	float glint = smoothstep(0.986, 1.0, noise(p * 17.0 + vec2(2.7, 5.1)));",
+	"	col += vec3(0.6, 0.75, 0.9) * glint * 0.35;",
+	"	float e = 0.09;",
+	"	float h0 = snow_h(p);",
+	"	vec3 nrm = normalize(vec3(",
+	"		(h0 - snow_h(p + vec2(e, 0.0))) * 0.50,",
+	"		1.0,",
+	"		(h0 - snow_h(p + vec2(0.0, e))) * 0.50));",
+	"	NORMAL = normalize((VIEW_MATRIX * vec4(nrm, 0.0)).xyz);",
 	"	ALBEDO = col;",
-	"	ROUGHNESS = 0.92;",
+	"	ROUGHNESS = 0.88;",
 	"}",
 ]
 
@@ -197,13 +289,15 @@ const LAVA_SHADER := [
 	"}",
 ]
 
-## 火山灰地面：一层世界坐标噪声压出明暗，再叠两组正弦交线当细裂纹。
+## 火山灰地面：世界坐标的多层噪声压出明暗，再叠火山砾 / 黑曜石碎屑和龟裂纹。
 ## 为什么不用草皮瓦片染色：Kenney 的草皮本身是绿的，乘上灰红色只会得到一层脏橄榄绿，
 ## 火山图需要的是「干、暗、有裂缝的灰」，只能换几何 + 着色器。
+## 旧版只有两层低频噪声 + 两组正弦直线，近景是一片糊开的灰云和几根划痕；
+## 现在加了中高频颗粒、碎石亮/暗点和扭曲后的细裂纹，地面才有"火山灰踩下去会碎"的质感。
 const ASH_SHADER := [
 	"shader_type spatial;",
-	"uniform vec3 ash_a : source_color = vec3(0.30, 0.275, 0.27);",
-	"uniform vec3 ash_b : source_color = vec3(0.19, 0.17, 0.17);",
+	"uniform vec3 ash_a : source_color = vec3(0.32, 0.295, 0.29);",
+	"uniform vec3 ash_b : source_color = vec3(0.175, 0.155, 0.155);",
 	"varying vec3 wp;",
 	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
 	"float noise(vec2 p) {",
@@ -216,15 +310,49 @@ const ASH_SHADER := [
 	"	float d = hash(i + vec2(1.0, 1.0));",
 	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
 	"}",
+	"float fbm(vec2 p) {",
+	"	float v = 0.0;",
+	"	float a = 0.5;",
+	"	for (int i = 0; i < 4; i++) {",
+	"		v += a * noise(p);",
+	"		p *= 2.03;",
+	"		a *= 0.5;",
+	"	}",
+	"	return v;",
+	"}",
+	"float ash_h(vec2 p) { return noise(p * 2.0) * 0.62 + noise(p * 6.5) * 0.38; }",
 	"void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }",
 	"void fragment() {",
 	"	vec2 p = wp.xz;",
-	"	float n = noise(p * 0.55) * 0.62 + noise(p * 1.9) * 0.38;",
-	"	vec3 col = mix(ash_b, ash_a, smoothstep(0.22, 0.82, n));",
-	"	float c1 = abs(sin(p.x * 1.35 + sin(p.y * 1.1) * 2.4));",
-	"	float c2 = abs(sin(p.y * 1.18 + sin(p.x * 0.9) * 2.1));",
-	"	float crack = smoothstep(0.10, 0.0, c1) * smoothstep(0.10, 0.0, c2);",
-	"	col = mix(col, ash_b * 0.72, crack * 0.8);",
+	# 大块明暗 + 中频灰烬堆
+	"	float n = fbm(p * 0.42) * 0.55 + fbm(p * 1.7) * 0.32 + noise(p * 5.2) * 0.13;",
+	"	vec3 col = mix(ash_b, ash_a, smoothstep(0.26, 0.80, n));",
+	# 火山砾：稀疏亮点（浮石）+ 稀疏暗点（黑曜石碎屑），都是"颗"不是"片"
+	"	float peb_l = smoothstep(0.90, 0.99, noise(p * 6.5 + vec2(3.1, 8.2)));",
+	"	col = mix(col, ash_a * 1.45, peb_l * 0.55);",
+	"	float peb_d = smoothstep(0.92, 1.0, noise(p * 5.2 + vec2(9.7, 2.4)));",
+	"	col = mix(col, ash_b * 0.55, peb_d * 0.65);",
+	# 细砂颗粒
+	"	col *= 0.93 + 0.14 * noise(p * 10.0);",
+	# 龟裂纹：噪声先被扭曲，取脊线窄带 —— 是弯的、会分叉的裂缝，不是等距划痕
+	"	vec2 wq = p + (vec2(fbm(p * 0.35 + vec2(5.5, 1.9)), fbm(p * 0.35 + vec2(2.1, 7.6))) - 0.5) * 1.3;",
+	"	float c1 = abs(noise(wq * 0.80 + vec2(4.4, 3.3)) * 2.0 - 1.0);",
+	"	float c2 = abs(noise(wq * 1.90 + vec2(1.6, 6.8)) * 2.0 - 1.0);",
+	"	float a1 = max(fwidth(c1), 0.001);",
+	"	float a2 = max(fwidth(c2), 0.001);",
+	"	float cr1 = (1.0 - smoothstep(0.0, 0.012 + a1 * 0.6, c1)) * clamp(0.012 / a1, 0.0, 1.0);",
+	"	float cr2 = (1.0 - smoothstep(0.0, 0.009 + a2 * 0.6, c2)) * clamp(0.009 / a2, 0.0, 1.0);",
+	"	float crmask = 0.35 + 0.65 * smoothstep(0.22, 0.60, fbm(p * 0.10 + vec2(7.7, 4.4)));",
+	"	float crack = clamp(max(cr1, cr2 * 0.55) * crmask, 0.0, 1.0);",
+	"	col = mix(col, ash_b * 0.45, crack * 0.85);",
+	# 微凹凸：灰面被风压出的小起伏
+	"	float e = 0.07;",
+	"	float h0 = ash_h(p);",
+	"	vec3 nrm = normalize(vec3(",
+	"		(h0 - ash_h(p + vec2(e, 0.0))) * 0.55,",
+	"		1.0,",
+	"		(h0 - ash_h(p + vec2(0.0, e))) * 0.55));",
+	"	NORMAL = normalize((VIEW_MATRIX * vec4(nrm, 0.0)).xyz);",
 	"	ALBEDO = col;",
 	"	ROUGHNESS = 1.0;",
 	"}",
@@ -786,6 +914,8 @@ func _build_ground() -> void:
 					kinds[kind] = _collect_snow_tile()
 				elif kind == "tile" and ground_kind == "ash":
 					kinds[kind] = _collect_ash_tile()
+				elif kind == "tile" and ground_kind == "grass":
+					kinds[kind] = _collect_grass_tile()
 				else:
 					kinds[kind] = _collect_tile_meshes(kind)
 			# 瓦片按「底面」摆放（cell_to_world 给的是顶面高度，这里要退回到 GROUND_Y）
@@ -873,6 +1003,21 @@ func _collect_ash_tile() -> Array:
 		"ash_a": pal.get("ash_a", Color(0.30, 0.275, 0.27)),
 		"ash_b": pal.get("ash_b", Color(0.19, 0.17, 0.17)),
 	})
+
+
+## 草地地面：保留 Kenney 瓦片的几何（斜切边是地砖的立体感），把材质整体换成程序化草皮。
+## 不用 _collect_flat_tile 是因为那样会把地砖边角一起压平，俯视角下失去"一格一格"的分块感。
+func _collect_grass_tile() -> Array:
+	var out := _collect_tile_meshes("tile")
+	var pal: Dictionary = map_def.get("palette", {})
+	var sh := Shader.new()
+	sh.code = "\n".join(GRASS_SHADER)
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mat.set_shader_parameter("tint", pal.get("grass", Color(1, 1, 1)))
+	for info in out:
+		info["mat"] = mat
+	return out
 
 
 ## 收集某瓦片模型的所有 mesh（含相对偏移与材质），返回 info 字典数组
