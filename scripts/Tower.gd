@@ -78,6 +78,85 @@ const FLAME_WALL_WIDE := 2.2
 const FLAME_FIELD_START := 0.9
 const FLAME_FIELD_WIDE := 3.0
 
+# ---------------------------------------------------------------- 电塔变异
+## 雷暴：不再从塔口劈一条直线，而是在目标头顶召来一团乌云，自己往下连劈 3 道。
+## 每道：主目标吃 0.34 倍面板伤害，再顺着附近 2 个目标各跳 0.24 倍 ——
+## 打单个敌人约等于原来的一发链式闪电，打一团怪则是范围压制。
+const STORM_STRIKES := 3
+const STORM_GAP := 0.30
+const STORM_DURATION := 1.05
+const STORM_Y := 5.6                 # 乌云悬浮高度（相对地面）：要明显高过塔顶，别糊在怪脸上
+const STORM_RADIUS := 3.2            # 云底能劈到多大范围
+const STORM_PRIMARY := 0.34
+const STORM_CHAIN := 0.24
+const STORM_CHAIN_N := 2
+
+## 静电场：没有单发，整片射程就是攻击范围，按攻速节奏电击圈内所有敌人。
+## 0.6 = 每次电击的伤害系数：单怪时略弱于一发链式闪电，两三个怪以上就明显更强。
+const FIELD_COEF := 0.60
+const FIELD_VFX_MAX := 6             # 每次电击最多画几道电弧，别让满屏都是线
+
+## 过载：不再是链式闪电，而是一道从塔口直插目标的粗雷射线。
+## 主线宽度是普通电弧的 2~3 倍，命中点周围 1.2 范围内再吃 55% 溅射伤害。
+const OVERLOAD_WIDTH := 0.26
+const OVERLOAD_RADIUS := 1.2
+
+## 静电场的地面罩子：极坐标下的高频噪声当乱窜电弧，外沿一道亮环勾出射程。
+const FIELD_SHADER := [
+	"shader_type spatial;",
+	"render_mode unshaded, cull_disabled, depth_draw_never;",
+	"uniform vec3 field_col : source_color = vec3(0.96, 0.42, 1.0);",
+	"uniform vec3 hot_col : source_color = vec3(1.0, 0.94, 1.0);",
+	"uniform float intensity : hint_range(0.0, 3.0) = 1.0;",
+	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
+	"float noise(vec2 p) {",
+	"	vec2 i = floor(p);",
+	"	vec2 f = fract(p);",
+	"	f = f * f * (3.0 - 2.0 * f);",
+	"	float a = hash(i);",
+	"	float b = hash(i + vec2(1.0, 0.0));",
+	"	float c = hash(i + vec2(0.0, 1.0));",
+	"	float d = hash(i + vec2(1.0, 1.0));",
+	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
+	"}",
+	"float fbm(vec2 p) {",
+	"	float v = 0.0;",
+	"	float a = 0.5;",
+	"	for (int i = 0; i < 3; i++) {",
+	"		v += a * noise(p);",
+	"		p *= 2.03;",
+	"		a *= 0.5;",
+	"	}",
+	"	return v;",
+	"}",
+	"void fragment() {",
+	"	vec2 uv = UV * 2.0 - 1.0;",
+	"	float d = length(uv);",
+	# 方片裁成圆：射程圈之外直接丢掉
+	"	if (d > 1.0) {",
+	"		discard;",
+	"	}",
+	# 外沿亮环 + 内圈一道细环，电场才有「边界」
+	"	float rim = smoothstep(0.975, 0.995, d) * (1.0 - smoothstep(0.995, 1.0, d));",
+	"	float ring = smoothstep(0.80, 0.83, d) * (1.0 - smoothstep(0.83, 0.86, d)) * 0.35;",
+	# 电弧：极坐标下把角度拉长，噪声就变成绕着塔乱窜的弧线。
+	# 不用「fbm 过阈值」那种画法 —— 三维噪声在平面上是一条条粗带，放大后整片像粉雾；
+	# 这里改成「被噪声扭过的正弦尖峰」：只有靠近峰值的一小段留亮，才是细电弧。
+	"	float a = atan(uv.y, uv.x);",
+	"	vec2 q = vec2(a * 4.2, d * 7.0 - TIME * 0.55);",
+	"	float n = fbm(q * 2.2 + vec2(TIME * 0.15, 0.0));",
+	"	float wave = abs(sin(a * 9.0 + n * 9.0 + TIME * 1.4));",
+	"	float wave2 = abs(sin(a * 17.0 - n * 5.0 - TIME * 2.1));",
+	"	float fade = smoothstep(0.16, 0.34, d) * (1.0 - smoothstep(0.72, 0.97, d));",
+	"	float arc = (smoothstep(0.90, 0.995, wave) + smoothstep(0.94, 0.999, wave2) * 0.55) * fade;",
+	"	float pulse = 0.55 + 0.45 * sin(TIME * 3.6 - d * 9.0);",
+	"	float ripple = smoothstep(0.90, 0.98, abs(sin(d * 16.0 - TIME * 2.2))) * 0.12;",
+	"	vec3 col = mix(field_col, hot_col, smoothstep(0.55, 0.95, wave * 0.6 + n * 0.4));",
+	"	ALBEDO = col;",
+	"	ALPHA = clamp((0.035 + rim * 0.55 + ring * pulse + ripple + arc * 0.40) * intensity, 0.0, 1.0);",
+	"}",
+]
+
 const DATA := TowerData.DATA
 const UNLOCK := TowerData.UNLOCK
 
@@ -184,6 +263,22 @@ var _fj_len: float = 0.0              # 锁死的火柱长度
 ## 记下来给 _muzzle_pos() 用，免得每帧再算一次转身
 var _flame_mouth_fwd: float = 0.0
 
+## 电塔变异「雷暴」：当前头顶那团乌云（同一座塔只保留一朵，换目标就整团挪过去）
+var _storm: Node3D
+var _storm_mat: StandardMaterial3D
+var _storm_core: MeshInstance3D
+var _storm_crit: bool = false
+var _storm_hits: int = 0             # 这朵云已经劈了几道（STORM_STRIKES 封顶）
+var _storm_left: float = 0.0
+var _storm_tick: float = 0.0
+var _storm_next: float = 0.0         # 下一次落雷的时间点（相对云存在的秒数）
+var _storm_base_y: float = 0.0
+
+## 电塔变异「静电场」：铺满射程的电场面 + 结算节拍
+var _field_mi: MeshInstance3D
+var _field_mat: ShaderMaterial
+var _field_tick: float = 0.0
+
 # ---------------------------------------------------------------- 生命周期
 
 func setup(k: int, c: Vector2i) -> void:
@@ -235,6 +330,8 @@ func _process(delta: float) -> void:
 			_body_root.position.y = _body_base_y - _recoil * 0.18
 
 	_update_aim(delta)
+	# 雷暴的乌云有自己的落雷节拍，和开火冷却无关：这座塔这一帧没开火，云也要继续劈
+	_update_storm(delta)
 
 	# 箭塔/冰塔轻微旋转，增加画面活力（外部模型是完整建筑，转起来会露馅，所以不转；
 	# 会瞄准的塔也不转 —— 它们靠 Turret 节点转向目标）
@@ -255,6 +352,11 @@ func _process(delta: float) -> void:
 	# 持续喷火型（喷火塔）：固定周期 + 锁死方向的火柱，同样不打子弹
 	if is_flame():
 		_update_flame_spray(delta)
+		return
+
+	# 电塔「静电场」：没有单发，整片射程就是一个持续攻击的电场
+	if is_static_field():
+		_update_static_field(delta)
 		return
 
 	cooldown -= delta
@@ -517,6 +619,339 @@ func _spawn_flame_hit_mark(pos: Vector3) -> void:
 	Fx.flash(parent, p, Color(1.0, 0.66, 0.28), 0.42, 0.14)
 	Fx.sparks(parent, p, Vector3.UP, Color(1.0, 0.74, 0.32), 3, PI, 2.6, 0.12, 0.20)
 
+# ---------------------------------------------------------------- 电塔变异（雷暴 / 过载 / 静电场）
+
+## 雷暴：目标头顶召来乌云，云下自己连劈 3 道（伤害全部走云的节拍，和开火冷却解耦）
+func is_tesla_storm() -> bool:
+	return kind == Kind.TESLA and mutation == "tesla_storm"
+
+
+## 过载：一道更粗的雷射线直插目标 + 落点小范围溅射
+func is_tesla_overload() -> bool:
+	return kind == Kind.TESLA and mutation == "tesla_overload"
+
+
+## 静电场：没有单发，整片射程就是攻击范围
+func is_static_field() -> bool:
+	return kind == Kind.TESLA and mutation == "tesla_field"
+
+
+## 造一发「只用来结算伤害」的子弹：不飞、不进场景树，命中公式 / 暴击 / 处决 / 感电 /
+## 减速 / 毒 / 流血全部复用 Bullet 那一套，避免在这里写第二份伤害实现。
+## chain 与 splash 必须清零：_deal 不负责链式和溅射，调用方自己决定打谁。
+func _damage_pack(is_crit: bool) -> Bullet:
+	var b := Bullet.new()
+	b.damage = damage
+	b.slow = slow
+	b.slow_time = TowerData.SLOW_TIME
+	b.is_crit = is_crit
+	b.src_kind = kind
+	b.src_level = level
+	b.src_mutation = mutation
+	b.chain = 0
+	b.splash = 0.0
+	return b
+
+
+## 离 center 最近、且没被 used 记录过的敌人（只看水平距离；隐身的不算）
+func _storm_enemy_near(center: Vector3, used: Array, radius: float):
+	var best = null
+	var best_d := radius * radius
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e == null or not is_instance_valid(e) or e.is_hidden() or e.hp <= 0.0:
+			continue
+		if used.has(e):
+			continue
+		var p: Vector3 = e.global_position
+		var dx := p.x - center.x
+		var dz := p.z - center.z
+		var dsq := dx * dx + dz * dz
+		if dsq > best_d:
+			continue
+		best_d = dsq
+		best = e
+	return best
+
+
+## 一座塔只留一朵云：换目标就整团挪过去（x/z 移动，高度不变）
+func _shoot_storm(target, is_crit: bool) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	_storm_crit = is_crit
+	var want := to_local(target.global_position)
+	want.y = STORM_Y
+	if _storm == null or not is_instance_valid(_storm):
+		_build_storm_cloud()
+		_storm.position = want
+	else:
+		_storm.position = Vector3(want.x, _storm.position.y, want.z)
+	_storm_base_y = STORM_Y
+	_storm_left = STORM_DURATION
+	_storm_tick = 0.0
+	_storm_next = 0.06
+	_storm_hits = 0
+	_recoil = 1.0
+	Sound.play("shoot", -6.0)
+	var parent := get_parent()
+	# 召唤的那一瞬：云底压下一团紫光，告诉玩家「这片天要打雷了」
+	Fx.flash(parent, _storm.global_position + Vector3(0.0, -0.25, 0.0),
+			Color(0.72, 0.54, 1.0), 0.65, 0.22)
+
+
+## 乌云本体：几团压扁的暗紫球 + 云底一颗会脉动的电核。
+## 走普通光照材质而不是 unshaded —— 场景整体很亮，纯色平面会像贴纸，有明暗才像云。
+func _build_storm_cloud() -> void:
+	_storm = Node3D.new()
+	_storm.name = "StormCloud"
+	add_child(_storm)
+
+	_storm_mat = StandardMaterial3D.new()
+	_storm_mat.albedo_color = Color(0.19, 0.15, 0.29)
+	_storm_mat.roughness = 1.0
+	_storm_mat.emission_enabled = true
+	_storm_mat.emission = Color(0.38, 0.18, 0.72)
+	_storm_mat.emission_energy_multiplier = 0.40
+
+	# 云团：偏移量手写，避免每次召唤都随机出一种奇怪的形状。
+	# 整团压在 1.6 世界单位以内（不到一格）：太大就会变成一坨盖住整条路的紫色球堆。
+	# 三团大的撑轮廓、五团小的补边缘，才不会看成「三颗紫葡萄」。
+	var puffs := [
+		Vector3(-0.55, 0.02, 0.08), Vector3(0.53, 0.06, -0.10),
+		Vector3(0.02, 0.20, 0.00),
+		Vector3(-0.28, -0.10, 0.30), Vector3(0.32, -0.12, -0.26),
+		Vector3(0.00, -0.02, -0.38), Vector3(-0.34, 0.14, -0.24),
+		Vector3(0.36, 0.16, 0.24),
+	]
+	for i in puffs.size():
+		var mi := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.42 if i < 3 else 0.27
+		sm.height = sm.radius * 2.0
+		sm.radial_segments = 10
+		sm.rings = 6
+		mi.mesh = sm
+		mi.material_override = _storm_mat
+		mi.position = puffs[i]
+		mi.scale = Vector3(1.28, 0.52, 1.10)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_storm.add_child(mi)
+
+	# 云底电核：小颗品红球，_update_storm 里缩放当「蓄电」
+	_storm_core = MeshInstance3D.new()
+	var cm := SphereMesh.new()
+	cm.radius = 0.16
+	cm.height = 0.32
+	cm.radial_segments = 8
+	cm.rings = 4
+	_storm_core.mesh = cm
+	var cmat := StandardMaterial3D.new()
+	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	cmat.albedo_color = Fx.BOLT_COLOR.lerp(Color.WHITE, 0.35)
+	cmat.emission_enabled = true
+	cmat.emission = Fx.BOLT_COLOR
+	cmat.emission_energy_multiplier = 2.2
+	_storm_core.material_override = cmat
+	_storm_core.position = Vector3(0.0, -0.24, 0.0)
+	_storm_core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_storm.add_child(_storm_core)
+
+
+func _clear_storm() -> void:
+	if _storm != null and is_instance_valid(_storm):
+		_storm.free()
+	_storm = null
+	_storm_mat = null
+	_storm_core = null
+	_storm_left = 0.0
+	_storm_hits = 0
+
+
+## 云的每帧节拍：上下浮动 + 电核脉动 + 到点落雷。
+## 被首领压制时只停雷、不没收云（压制一结束接着劈），生命计时也跟着暂停。
+func _update_storm(delta: float) -> void:
+	if _storm == null or not is_instance_valid(_storm):
+		return
+	_storm_tick += delta
+	_storm.position.y = _storm_base_y + sin(_storm_tick * 2.4) * 0.12
+	_storm.rotation.y += delta * 0.18
+	if _storm_core != null and is_instance_valid(_storm_core):
+		var pulse := 0.85 + 0.20 * sin(_storm_tick * 9.0)
+		_storm_core.scale = Vector3(pulse, pulse, pulse)
+	if _storm_left <= 0.0:
+		_clear_storm()
+		return
+	if suppress_timer > 0.0:
+		return
+	_storm_left -= delta
+	if _storm_hits < STORM_STRIKES and _storm_tick >= _storm_next:
+		_storm_next += STORM_GAP
+		_storm_hits += 1
+		_storm_strike()
+	if _storm_left <= 0.0:
+		_clear_storm()
+
+
+## 一道落雷：云底 → 圈内最近的敌人，再顺着附近 2 个目标各跳一下。
+## 每次都重新挑人，主目标中途死掉时云不会对着空气继续劈。
+func _storm_strike() -> void:
+	if _storm == null or not is_instance_valid(_storm):
+		return
+	var center := _storm.global_position
+	var primary = _storm_enemy_near(center, [], STORM_RADIUS)
+	if primary == null:
+		return
+	var parent := get_parent()
+	var pack := _damage_pack(_storm_crit)
+	pack._deal(primary, STORM_PRIMARY)
+
+	var from: Vector3 = center + Vector3(0.0, -0.38, 0.0)
+	var at: Vector3 = primary.global_position + Vector3(0.0, 0.7, 0.0)
+	Fx.bolt(parent, from, at, Fx.BOLT_COLOR, 0.15, 0.19)
+	Fx.bolt_burst(parent, at, Fx.BOLT_COLOR, 1.0, 0.15)
+	Fx.ring(parent, Vector3(at.x, primary.global_position.y + 0.1, at.z),
+			Fx.BOLT_COLOR, 0.9, 0.24)
+
+	var used: Array = [primary]
+	var prev := at
+	var jumped := 0
+	while jumped < STORM_CHAIN_N:
+		var nxt = _storm_enemy_near(prev, used, 3.4)
+		if nxt == null:
+			break
+		var np: Vector3 = nxt.global_position + Vector3(0.0, 0.7, 0.0)
+		Fx.bolt(parent, prev, np, Fx.BOLT_COLOR, 0.085, 0.15)
+		Fx.bolt_burst(parent, np, Fx.BOLT_COLOR, 0.7, 0.12)
+		pack._deal(nxt, STORM_CHAIN)
+		used.append(nxt)
+		prev = np
+		jumped += 1
+	pack.free()
+	Sound.play("explosion", -18.0)
+
+
+## 过载：主线一道粗雷 + 两侧各一道细雷绞在一起，落点炸一圈。
+## 伤害：主目标满额，落点 1.2 范围内其余敌人吃标准溅射衰减。
+func _shoot_overload(target, is_crit: bool) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	var parent := get_parent()
+	var muzzle := global_position + Vector3(0.0, muzzle_y, 0.0)
+	var at: Vector3 = target.global_position + Vector3(0.0, 0.7, 0.0)
+	var dir := at - muzzle
+	if dir.length_squared() > 0.0001:
+		muzzle += dir.normalized() * 0.30
+	# 先用一条实心亮带铺底：只画折线的话，宽电弧的外圈是加色柔光，
+	# 叠在亮草地 / 电场上会洗成半透明粉，看不出「这道雷比普通闪电粗一倍」
+	Fx.tracer(parent, muzzle, at, Fx.BOLT_COLOR.lerp(Color.WHITE, 0.10),
+			0.30, 0.20, 0.62, 0.95)
+	Fx.bolt(parent, muzzle, at, Fx.BOLT_COLOR, OVERLOAD_WIDTH, 0.20)
+	var side := dir.cross(Vector3.UP)
+	if side.length_squared() > 0.0001:
+		side = side.normalized() * 0.16
+		var thin := Fx.BOLT_COLOR.lerp(Color.WHITE, 0.25)
+		Fx.bolt(parent, muzzle + side, at + side * 0.5, thin, 0.09, 0.18)
+		Fx.bolt(parent, muzzle - side, at - side * 0.5, thin, 0.09, 0.18)
+	Fx.flash(parent, muzzle, Fx.BOLT_COLOR.lerp(Color.WHITE, 0.4), 0.36, 0.12)
+	Fx.bolt_burst(parent, at, Fx.BOLT_COLOR, 1.15, 0.18)
+	Fx.ring(parent, Vector3(at.x, target.global_position.y + 0.1, at.z),
+			Fx.BOLT_COLOR, OVERLOAD_RADIUS, 0.26)
+
+	var pack := _damage_pack(is_crit)
+	pack._deal(target)
+	var p: Vector3 = target.global_position
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e == null or not is_instance_valid(e) or e == target or e.is_hidden():
+			continue
+		if e.global_position.distance_squared_to(p) > OVERLOAD_RADIUS * OVERLOAD_RADIUS:
+			continue
+		pack._deal(e, float(TowerData.SPLASH_DMG_COEF))
+	pack.free()
+	_recoil = 1.0
+	Sound.play("shoot", -4.0)
+
+
+## 静电场：没有单发。每 1/攻速 秒电一次圈内所有敌人（每次 60% 伤害），
+## 然后从塔顶朝他们各拉一道电弧；电弧数量封顶，怪多的时候不会把屏幕糊满。
+func _update_static_field(delta: float) -> void:
+	if _field_mi == null or not is_instance_valid(_field_mi):
+		return
+	var live := suppress_timer <= 0.0
+	_field_mi.visible = live
+	if not live:
+		return
+
+	_field_tick += delta
+	var interval := shot_interval()
+	if _field_tick < interval:
+		return
+	_field_tick -= interval
+
+	var is_crit: bool = randf() < float(GameState.buffs["crit"]) + crit_bonus
+	var pack := _damage_pack(is_crit)
+	var hit: Array = []
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e == null or not is_instance_valid(e) or e.is_hidden() or e.hp <= 0.0:
+			continue
+		if not _in_range(e):
+			continue
+		pack._deal(e, FIELD_COEF)
+		hit.append(e)
+	pack.free()
+	if hit.is_empty():
+		return
+
+	var parent := get_parent()
+	var muzzle := global_position + Vector3(0.0, muzzle_y, 0.0)
+	var shown := mini(hit.size(), FIELD_VFX_MAX)
+	for i in shown:
+		var e = hit[i]
+		var at: Vector3 = e.global_position + Vector3(0.0, 0.7, 0.0)
+		Fx.bolt(parent, muzzle, at, Fx.BOLT_COLOR, 0.07, 0.14)
+		Fx.bolt_burst(parent, at, Fx.BOLT_COLOR, 0.55, 0.12)
+	Sound.play("shoot", -14.0)
+
+
+## 电场地面罩：每次重建塔身都按当前 range_v 重铺（和射程圈同一个尺寸），
+## 走法参照 _rebuild_fog —— 升级 / 变异 / 卡牌改射程后不会和圈脱节。
+func _rebuild_field() -> void:
+	if _field_mi != null and is_instance_valid(_field_mi):
+		_field_mi.free()
+	_field_mi = null
+	_field_mat = null
+	_field_tick = 0.0
+	if not is_static_field():
+		return
+
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(range_v * 2.0, range_v * 2.0)
+	_field_mi = MeshInstance3D.new()
+	_field_mi.name = "StaticField"
+	_field_mi.mesh = pm
+	_field_mat = ShaderMaterial.new()
+	_field_mat.shader = _field_shader()
+	# 电场用变异色（浅蓝），和品红闪电分开：一片蓝电里劈品红的雷，两种效果才不会糊成一团
+	var md := mutation_def()
+	if md.has("tint"):
+		# 变异色偏白，直接当电场色会变成一滩白雾；往电蓝压一档才读得出「电场」
+		var fc: Color = (md["tint"] as Color).lerp(Color(0.30, 0.58, 1.0), 0.55)
+		_field_mat.set_shader_parameter("field_col", fc)
+	_field_mi.material_override = _field_mat
+	# 抬到 0.16：高于土路路面（0.09），电场才不会被路切成两半
+	_field_mi.position.y = 0.16
+	_field_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_field_mi)
+
+
+## 电场 shader 编译一次就缓存：每座静电场塔各编一份太浪费
+static var _field_shader_cache: Shader
+
+
+func _field_shader() -> Shader:
+	if _field_shader_cache == null:
+		_field_shader_cache = Shader.new()
+		_field_shader_cache.code = "\n".join(PackedStringArray(FIELD_SHADER))
+	return _field_shader_cache
+
 # ---------------------------------------------------------------- 瞄准
 
 ## 这座塔的顶部武器是否会转向目标
@@ -695,6 +1130,14 @@ func priority_name() -> String:
 
 func _shoot(target) -> void:
 	var is_crit: bool = randf() < float(GameState.buffs["crit"]) + crit_bonus
+	# 雷暴：这一发不是子弹，而是召来一朵乌云；伤害全部由云的落雷结算
+	if is_tesla_storm():
+		_shoot_storm(target, is_crit)
+		return
+	# 过载：也不是子弹，而是一道更粗的雷射线
+	if is_tesla_overload():
+		_shoot_overload(target, is_crit)
+		return
 	var muzzle := global_position + Vector3(0.0, muzzle_y, 0.0)
 	var b := Bullet.new()
 	b.name = "Bullet"
@@ -1133,6 +1576,7 @@ func _build_body() -> void:
 	_build_mutation_aura()
 	_sync_beam_look()
 	_rebuild_fog()
+	_rebuild_field()
 	_ring.scale = Vector3(range_v, 1.0, range_v)
 	_ring_edge.scale = Vector3(range_v, 1.0, range_v)
 	_update_ring_visibility()

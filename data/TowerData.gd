@@ -147,20 +147,20 @@ const MUTATIONS := {
 	Kind.TESLA: [
 		{
 			"id": "tesla_storm", "name": "雷暴",
-			"desc": "链式目标 +2，单发伤害 -8%\n闪电串起整条路上的敌人",
-			"mods": {"chain_add": 2, "dmg_mul": 0.92},
+			"desc": "不再从塔口劈出闪电，而是在目标头顶\n召来乌云连劈 3 道，每道再跳 2 个目标",
+			"mods": {"dmg_mul": 1.25},
 			"tint": Color(0.70, 0.60, 1.0),
 		},
 		{
 			"id": "tesla_overload", "name": "过载",
-			"desc": "伤害 +35%，攻速 -12%\n单点爆发，配合感电引爆更狠",
-			"mods": {"dmg_mul": 1.35, "rate_mul": 0.88},
+			"desc": "一道更粗的雷射线直插目标\n落点周围也吃 55% 伤害，配合感电引爆更狠",
+			"mods": {"dmg_mul": 1.55},
 			"tint": Color(0.85, 0.55, 1.0),
 		},
 		{
 			"id": "tesla_field", "name": "静电场",
-			"desc": "溅射范围 +1.4，射程 +8%\n感电覆盖面积更大",
-			"mods": {"splash_add": 1.4, "range_mul": 1.08},
+			"desc": "放弃单发：整片射程变成电场\n按攻速电击圈内所有敌人（每次 60% 伤害）",
+			"mods": {"dmg_mul": 1.10, "range_mul": 1.08},
 			"tint": Color(0.60, 0.70, 1.0),
 		},
 	],
