@@ -504,6 +504,19 @@ TESLA_HOT = (1.00, 0.88, 1.00)
 TESLA_STEEL = (0.46, 0.47, 0.56)      # 铠甲主色：冷灰
 TESLA_STEEL_D = (0.26, 0.27, 0.34)    # 深铁：阴影面 / 肩甲
 TESLA_TRIM = (0.58, 0.32, 0.82)       # 紫纹：宝石镶边 / 符文
+TESLA_COIL = (0.72, 0.74, 0.80)       # 线圈碟面：比铠甲亮一档的搪瓷白铁
+
+
+def coil_ring(y, r, h, seg=12):
+    """特斯拉线圈的一圈：外沿微外翻的浅碟 + 碟沿一道品红辉光。
+
+    不用真的做圆环（torus）：两段 cyl 拼出「下窄上宽」的碟形，
+    再加一圈略大于碟面的发光薄片当碟沿，俯视角下就是一圈圈发亮的线圈。
+    """
+    t = cyl((0.0, y, 0.0), r * 0.80, r, h, TESLA_COIL, seg=seg)
+    t += cyl((0.0, y + h * 0.58, 0.0), r * 1.03, r * 0.97, h * 0.20,
+             TESLA_GLOW, seg=seg)
+    return t
 
 
 def tesla_arc(sx, base, h, spread, seed):
@@ -554,6 +567,7 @@ def build_tesla(level):
       · 胸口：紫晶宝石 + 三点符文
       · 肩：外张的深铁肩甲 + 小宝石（L2 起换大一号）
       · 两翼：品红电光珠链，L1 一束 / L3 两束
+      · 冠：特斯拉线圈（搪瓷白铁碟 + 品红碟沿，3→5 圈）+ 悬浮等离子球
     """
     t = plinth(level, 0.30, col=TESLA_STEEL_D, seg=10)
     y0 = level * COURSE + 0.045
@@ -596,12 +610,38 @@ def build_tesla(level):
         elif level >= 2:
             t += octa((sx * 0.40, y0 + 0.30 + arc_h * 0.55, 0.0), 0.026, 0.040, TESLA_HOT)
 
-    # 冠：L2 起头顶一颗电晶，L3 再补两枚小尖
-    if level >= 2:
-        t += octa((0.0, y0 + 0.44, 0.0), 0.036, 0.080, TESLA_GLOW)
+    # 冠：特斯拉线圈（参考图里那摞白色线圈）。保留本塔的铁灰 + 品红配色：
+    # 碟面是搪瓷白铁、碟沿一圈品红辉光，圈数随等级 3 → 5，最上面一颗悬浮等离子球。
+    # 线圈高度固定在 0.13：Tower.gd 会按总身高把模型缩放到 4.0~4.8 世界单位，
+    # 如果线圈随等级越堆越高，低级的塔身就会被缩得比现在小一圈。
+    coil_y = y0 + 0.365
+    # 铆钉领圈：线圈不能凭空坐在头顶，先垫一块带铆钉的铁板
+    t += cyl((0.0, coil_y, 0.0), 0.118, 0.132, 0.030, TESLA_STEEL_D, seg=12)
+    for i in range(6):
+        a = i * math.pi / 3.0
+        t += box((math.cos(a) * 0.124, coil_y + 0.016, math.sin(a) * 0.124),
+                 (0.018, 0.014, 0.018), TESLA_STEEL, ry=-a)
+    rings = 2 + level                        # L1 3 圈 / L2 4 圈 / L3 5 圈
+    pitch = 0.105 / rings
+    rh = pitch * 0.86
+    cy = coil_y + 0.030
+    # 中央立柱：圈与圈之间能看见它，这一摞才像「绕在骨架上的线圈」
+    t += cyl((0.0, cy - 0.012, 0.0), 0.038, 0.032, 0.105 + 0.030, TESLA_STEEL_D, seg=8)
+    for i in range(rings):
+        # 半径压在肩甲内侧（肩甲内缘 ≈ 0.16）：线圈是「塔顶的冠」，不能宽到把肩甲盖住
+        r = 0.150 * (1.0 - 0.11 * i)
+        t += coil_ring(cy, r, rh, seg=12)
+        cy += pitch
+    # 顶帽 + 悬浮等离子球：球底和帽顶留一条缝，才读得出来是「悬」着的
+    top = coil_y + 0.030 + 0.105
+    t += cyl((0.0, top - 0.004, 0.0), 0.066, 0.042, 0.030, TESLA_STEEL, seg=10)
+    orb_y = top + 0.082
+    t += sph((0.0, orb_y, 0.0), 0.048, TESLA_GLOW, seg=10, rings=6)
+    t += sph((0.0, orb_y, 0.0), 0.026, TESLA_HOT, seg=8, rings=5)
     if level >= 3:
+        # 满级再补两颗绕球的小等离子，塔顶的「放电」更有层次
         for sx in (-1, 1):
-            t += octa((sx * 0.085, y0 + 0.41, -0.02), 0.020, 0.052, TESLA_TRIM)
+            t += octa((sx * 0.095, orb_y - 0.018, 0.0), 0.014, 0.030, TESLA_GLOW)
     return t
 
 
