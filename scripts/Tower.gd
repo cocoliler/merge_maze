@@ -94,7 +94,7 @@ const STORM_CHAIN_N := 2
 ## 静电场：没有单发，整片射程就是攻击范围，按攻速节奏电击圈内所有敌人。
 ## 0.6 = 每次电击的伤害系数：单怪时略弱于一发链式闪电，两三个怪以上就明显更强。
 const FIELD_COEF := 0.60
-const FIELD_VFX_MAX := 6             # 每次电击最多画几道电弧，别让满屏都是线
+const FIELD_VFX_MAX := 6             # 每次结算最多在几个敌人身上补电花，别让满屏都是特效
 
 ## 过载：不再是链式闪电，而是一道从塔口直插目标的粗雷射线。
 ## 主线宽度是普通电弧的 2~3 倍，命中点周围 1.2 范围内再吃 55% 溅射伤害。
@@ -870,8 +870,9 @@ func _shoot_overload(target, is_crit: bool) -> void:
 	Sound.play("shoot", -4.0)
 
 
-## 静电场：没有单发。每 1/攻速 秒电一次圈内所有敌人（每次 60% 伤害），
-## 然后从塔顶朝他们各拉一道电弧；电弧数量封顶，怪多的时候不会把屏幕糊满。
+## 静电场：没有单发，也不朝目标拉电弧 —— 塔本身不开火，整片射程就是一个持续伤害区。
+## 每 1/攻速 秒对圈内所有敌人结算一次 60% 面板伤害（总 DPS 与「拉电弧」版本完全一致），
+## 只在被电到的敌人身上补一小簇电花，电花数量封顶，怪多的时候不会把屏幕糊满。
 func _update_static_field(delta: float) -> void:
 	if _field_mi == null or not is_instance_valid(_field_mi):
 		return
@@ -900,15 +901,15 @@ func _update_static_field(delta: float) -> void:
 	if hit.is_empty():
 		return
 
+	# 电场自己就是攻击：塔不再朝目标拉电弧（那样看起来又变回「一发一发打出去」了），
+	# 只在被电到的敌人身上补一小簇电花，告诉玩家伤害确实在结算。
+	# 伤害总量不变：仍然是每隔 1/攻速 对圈内所有敌人结算一次 FIELD_COEF 倍伤害。
 	var parent := get_parent()
-	var muzzle := global_position + Vector3(0.0, muzzle_y, 0.0)
 	var shown := mini(hit.size(), FIELD_VFX_MAX)
 	for i in shown:
 		var e = hit[i]
 		var at: Vector3 = e.global_position + Vector3(0.0, 0.7, 0.0)
-		Fx.bolt(parent, muzzle, at, Fx.BOLT_COLOR, 0.07, 0.14)
-		Fx.bolt_burst(parent, at, Fx.BOLT_COLOR, 0.55, 0.12)
-	Sound.play("shoot", -14.0)
+		Fx.bolt_burst(parent, at, Fx.BOLT_COLOR, 0.7, 0.16)
 
 
 ## 电场地面罩：每次重建塔身都按当前 range_v 重铺（和射程圈同一个尺寸），
