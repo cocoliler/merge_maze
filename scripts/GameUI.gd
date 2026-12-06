@@ -23,6 +23,17 @@ var btn_pause: Button
 var btn_quality: Button
 var pause_root: Control
 var shop_btns: Array = []
+var shop_name_lbls: Array = []
+var shop_cost_lbls: Array = []
+var shop_sel_frames: Array = []
+var wave_icon: TextureRect
+var wave_title: Label
+var wave_sub: Label
+var _bold_font: Font = null
+var _wave_style_gold: StyleBoxTexture
+var _wave_style_red: StyleBoxTexture
+var _wave_style_wood: StyleBoxTexture
+var _wave_style_locked: StyleBoxTexture
 
 var _was_paused_before_mutation: bool = false
 
@@ -113,11 +124,31 @@ const HUD_HEIGHT := 186
 const HUD_BOTTOM := HUD_TOP + HUD_HEIGHT
 const SCREEN_MARGIN := 16
 
+const GOLD_PANEL_SIZE := Vector2(240, 72)
+const GOLD_ICON_SIZE := 48
+const GOLD_COLOR := Color(0.960784, 0.858824, 0.407843)  # #F5DB68，与金币图标主色一致
+
+const SHOP_PANEL_SIZE := Vector2(1240, 132)
+const SHOP_BTN_SIZE := Vector2(126, 96)
+const WAVE_BTN_SIZE := Vector2(272, 104)
+const SHOP_KINDS := [
+	Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST,
+	Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON,
+]
+const SHOP_ART := {
+	Tower.Kind.ARROW: "res://textures/ui/tower_arrow.png",
+	Tower.Kind.CANNON: "res://textures/ui/tower_cannon.png",
+	Tower.Kind.FROST: "res://textures/ui/tower_frost.png",
+	Tower.Kind.TESLA: "res://textures/ui/tower_tesla.png",
+	Tower.Kind.FLAME: "res://textures/ui/tower_flame.png",
+	Tower.Kind.POISON: "res://textures/ui/tower_poison.png",
+}
+
 const HINT_GAP := 12                  # 提示面板与 HUD 面板的间距
 const HINT_WIDTH := 484
 const HINT_MAX_HEIGHT := 480        # 上限放宽：让内容真正决定高度，不再卡死在 330
 const HINT_MIN_HEIGHT := 150
-const HINT_BOTTOM_RESERVE := 130      # 底部给商店按钮预留的空间
+const HINT_BOTTOM_RESERVE := 160      # 底部给商店按钮预留的空间（商店加高后同步上移提示面板）
 
 const RIGHT_COL_TOP := 262            # 右上角按钮列起始 Y
 const RIGHT_COL_WIDTH := 134
@@ -158,6 +189,7 @@ func _build() -> void:
 		sf.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Arial"])
 		theme.default_font = sf
 	theme.default_font_size = 17
+	_bold_font = _new_system_font(700)
 
 	ui_root = Control.new()
 	ui_root.name = "UIRoot"
@@ -167,6 +199,7 @@ func _build() -> void:
 	add_child(ui_root)
 
 	_build_hud()
+	_build_gold_display()
 	_build_info()
 	_build_shop()
 	_build_tower_popup()
@@ -182,6 +215,27 @@ func _build() -> void:
 	_build_end()
 	_build_pause()
 	_build_map_switch()      # 放最后：切换器面板要盖在其他面板之上
+
+
+func _new_system_font(weight: int) -> Font:
+	if not ClassDB.class_exists("SystemFont"):
+		return null
+	var f = ClassDB.instantiate("SystemFont")
+	f.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Arial"])
+	f.font_weight = weight
+	return f
+
+
+## 用素材图做九宫格底板；margin 越大，四角保留得越多、中间拉伸越少。
+func _texture_box(path: String, margin: int, tint: Color = Color.WHITE) -> StyleBoxTexture:
+	var sb := StyleBoxTexture.new()
+	sb.texture = load(path)
+	sb.texture_margin_left = margin
+	sb.texture_margin_top = margin
+	sb.texture_margin_right = margin
+	sb.texture_margin_bottom = margin
+	sb.modulate_color = tint
+	return sb
 
 
 func _style_panel(p: Panel) -> void:
@@ -236,7 +290,6 @@ func _build_hud() -> void:
 
 	lbl_wave = Label.new(); vb.add_child(lbl_wave)
 	lbl_lives = Label.new(); vb.add_child(lbl_lives)
-	lbl_gold = Label.new(); vb.add_child(lbl_gold)
 	lbl_best = Label.new()
 	lbl_best.add_theme_color_override("font_color", Color(0.95, 0.80, 0.45))
 	vb.add_child(lbl_best)
@@ -245,8 +298,46 @@ func _build_hud() -> void:
 	lbl_buff.add_theme_color_override("font_color", Color(0.65, 0.90, 1.0))
 	vb.add_child(lbl_buff)
 
-	for l in [lbl_wave, lbl_lives, lbl_gold, lbl_best, lbl_buff]:
+	for l in [lbl_wave, lbl_lives, lbl_best, lbl_buff]:
 		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+## 左下角金币显示：图标在左，数量在右；数量用图标主色并加粗放大。
+func _build_gold_display() -> void:
+	var p := Panel.new()
+	p.anchor_left = 0.0
+	p.anchor_top = 1.0
+	p.anchor_right = 0.0
+	p.anchor_bottom = 1.0
+	p.offset_left = SCREEN_MARGIN
+	p.offset_right = SCREEN_MARGIN + GOLD_PANEL_SIZE.x
+	p.offset_top = -SCREEN_MARGIN - GOLD_PANEL_SIZE.y
+	p.offset_bottom = -SCREEN_MARGIN
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_style_panel(p)
+	ui_root.add_child(p)
+
+	var hb := HBoxContainer.new()
+	_fill(hb, 12, 8, -12, -8)
+	hb.add_theme_constant_override("separation", 10)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(hb)
+
+	var icon := TextureRect.new()
+	icon.texture = load("res://textures/score_gold.png")
+	icon.custom_minimum_size = Vector2(GOLD_ICON_SIZE, GOLD_ICON_SIZE)
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(icon)
+
+	lbl_gold = Label.new()
+	lbl_gold.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl_gold.add_theme_color_override("font_color", GOLD_COLOR)
+	lbl_gold.add_theme_font_size_override("font_size", 36)
+	lbl_gold.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	if _bold_font != null:
+		lbl_gold.add_theme_font_override("font", _bold_font)
+	hb.add_child(lbl_gold)
 
 
 func _build_info() -> void:
@@ -345,31 +436,180 @@ func _build_shop() -> void:
 	p.anchor_right = 0.5
 	p.anchor_top = 1.0
 	p.anchor_bottom = 1.0
-	# 6 种塔 + 波次按钮（狙击塔 / 弹射塔下线后从 8 收窄到 6）
-	p.offset_left = -470
-	p.offset_top = -104
-	p.offset_right = 470
-	p.offset_bottom = -16
-	_style_panel(p)
+	p.offset_left = -SHOP_PANEL_SIZE.x * 0.5
+	p.offset_top = -SHOP_PANEL_SIZE.y - SCREEN_MARGIN
+	p.offset_right = SHOP_PANEL_SIZE.x * 0.5
+	p.offset_bottom = -SCREEN_MARGIN
+	p.add_theme_stylebox_override("panel", _texture_box(
+		"res://textures/ui/shop_bar.png", 32, Color(0.78, 0.78, 0.80)))
 	ui_root.add_child(p)
 
 	var hb := HBoxContainer.new()
-	_fill(hb, 16, 14, -16, -14)
-	hb.add_theme_constant_override("separation", 10)
+	_fill(hb, 18, 16, -18, -16)
+	hb.add_theme_constant_override("separation", 8)
 	p.add_child(hb)
 
-	for k in [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]:
+	var slot_normal := _texture_box("res://textures/ui/slot.png", 18)
+	var slot_hover := _texture_box("res://textures/ui/slot.png", 18, Color(1.08, 1.08, 1.08))
+	var slot_pressed := _texture_box("res://textures/ui/slot.png", 18, Color(0.82, 0.82, 0.86))
+	var slot_disabled := _texture_box("res://textures/ui/slot.png", 18, Color(0.48, 0.48, 0.52))
+	var sel_style := StyleBoxFlat.new()
+	sel_style.bg_color = Color(0, 0, 0, 0)
+	sel_style.border_color = GOLD_COLOR
+	sel_style.set_border_width_all(3)
+	sel_style.set_corner_radius_all(7)
+
+	for k in SHOP_KINDS:
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(96, 60)
+		b.text = ""
+		b.custom_minimum_size = SHOP_BTN_SIZE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		b.clip_contents = true
+		b.add_theme_stylebox_override("normal", slot_normal)
+		b.add_theme_stylebox_override("hover", slot_hover)
+		b.add_theme_stylebox_override("pressed", slot_pressed)
+		b.add_theme_stylebox_override("disabled", slot_disabled)
+		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 		b.pressed.connect(_on_shop_pressed.bind(k))
 		hb.add_child(b)
 		shop_btns.append(b)
 
+		var art := TextureRect.new()
+		art.texture = load(str(SHOP_ART[k]))
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		art.set_anchors_preset(Control.PRESET_FULL_RECT)
+		art.offset_left = 5
+		art.offset_top = 5
+		art.offset_right = -5
+		art.offset_bottom = -5
+		b.add_child(art)
+
+		# 立绘很花，名称/价格各压一条半透明暗带，保证小字号也能读清
+		var top_band := ColorRect.new()
+		top_band.color = Color(0.02, 0.03, 0.05, 0.70)
+		top_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		top_band.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		top_band.offset_left = 5
+		top_band.offset_top = 5
+		top_band.offset_right = -5
+		top_band.offset_bottom = 32
+		b.add_child(top_band)
+
+		var bottom_band := ColorRect.new()
+		bottom_band.color = Color(0.02, 0.03, 0.05, 0.70)
+		bottom_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bottom_band.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+		bottom_band.offset_left = 5
+		bottom_band.offset_top = -31
+		bottom_band.offset_right = -5
+		bottom_band.offset_bottom = -5
+		b.add_child(bottom_band)
+
+		var name_lbl := Label.new()
+		name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		name_lbl.add_theme_font_size_override("font_size", 16)
+		name_lbl.add_theme_color_override("font_color", Color(1.0, 0.98, 0.92))
+		name_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+		name_lbl.add_theme_constant_override("outline_size", 4)
+		if _bold_font != null:
+			name_lbl.add_theme_font_override("font", _bold_font)
+		name_lbl.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		name_lbl.offset_top = 6
+		name_lbl.offset_bottom = 30
+		name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(name_lbl)
+		shop_name_lbls.append(name_lbl)
+
+		var cost_lbl := Label.new()
+		cost_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cost_lbl.add_theme_font_size_override("font_size", 15)
+		cost_lbl.add_theme_color_override("font_color", GOLD_COLOR)
+		cost_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+		cost_lbl.add_theme_constant_override("outline_size", 3)
+		if _bold_font != null:
+			cost_lbl.add_theme_font_override("font", _bold_font)
+		cost_lbl.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+		cost_lbl.offset_top = -28
+		cost_lbl.offset_bottom = -5
+		cost_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(cost_lbl)
+		shop_cost_lbls.append(cost_lbl)
+
+		var sel := Panel.new()
+		sel.set_anchors_preset(Control.PRESET_FULL_RECT)
+		sel.offset_left = 2
+		sel.offset_top = 2
+		sel.offset_right = -2
+		sel.offset_bottom = -2
+		sel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sel.add_theme_stylebox_override("panel", sel_style)
+		sel.visible = false
+		b.add_child(sel)
+		shop_sel_frames.append(sel)
+
 	btn_wave = Button.new()
-	# 比普通商店按钮宽一点：首领波时第一行要放得下「⚠ 首领波 · 大首领」
-	btn_wave.custom_minimum_size = Vector2(200, 60)
+	btn_wave.text = ""
+	btn_wave.custom_minimum_size = WAVE_BTN_SIZE
+	btn_wave.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_wave.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	btn_wave.size_flags_stretch_ratio = 1.9
+	btn_wave.clip_contents = true
+	btn_wave.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	btn_wave.pressed.connect(_on_start_wave)
 	hb.add_child(btn_wave)
+
+	_wave_style_gold = _texture_box("res://textures/ui/btn_gold.png", 22)
+	_wave_style_red = _texture_box("res://textures/ui/btn_red.png", 22)
+	_wave_style_wood = _texture_box("res://textures/ui/btn_wood.png", 22, Color(0.80, 0.80, 0.84))
+	_wave_style_locked = _texture_box("res://textures/ui/slot.png", 18, Color(0.55, 0.55, 0.60))
+	btn_wave.add_theme_stylebox_override("normal", _wave_style_gold)
+	btn_wave.add_theme_stylebox_override("hover", _wave_style_gold)
+	btn_wave.add_theme_stylebox_override("pressed", _wave_style_gold)
+	btn_wave.add_theme_stylebox_override("disabled", _wave_style_locked)
+
+	var wave_row := HBoxContainer.new()
+	_fill(wave_row, 18, 10, -18, -10)
+	wave_row.add_theme_constant_override("separation", 12)
+	wave_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	btn_wave.add_child(wave_row)
+
+	wave_icon = TextureRect.new()
+	wave_icon.texture = load("res://textures/ui/play.png")
+	wave_icon.custom_minimum_size = Vector2(54, 54)
+	wave_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	wave_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wave_row.add_child(wave_icon)
+
+	var wave_col := VBoxContainer.new()
+	wave_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wave_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	wave_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	wave_col.add_theme_constant_override("separation", 2)
+	wave_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wave_row.add_child(wave_col)
+
+	wave_title = Label.new()
+	wave_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	wave_title.add_theme_font_size_override("font_size", 18)
+	wave_title.add_theme_color_override("font_color", Color(1.0, 0.98, 0.92))
+	wave_title.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+	wave_title.add_theme_constant_override("outline_size", 4)
+	if _bold_font != null:
+		wave_title.add_theme_font_override("font", _bold_font)
+	wave_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wave_col.add_child(wave_title)
+
+	wave_sub = Label.new()
+	wave_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	wave_sub.add_theme_font_size_override("font_size", 14)
+	wave_sub.add_theme_color_override("font_color", GOLD_COLOR)
+	wave_sub.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+	wave_sub.add_theme_constant_override("outline_size", 3)
+	wave_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wave_col.add_child(wave_sub)
 
 
 ## 点击塔时浮在塔顶的小面板：升级 / 出售，两个按钮直接操作当前选中的塔
@@ -1048,6 +1288,7 @@ func _build_codex() -> void:
 		Enemy.Kind.GRUNT, Enemy.Kind.RUNNER, Enemy.Kind.TANK,
 		Enemy.Kind.SHIELD, Enemy.Kind.HEALER, Enemy.Kind.SPLITTER, Enemy.Kind.CLOAK,
 		Enemy.Kind.FROSTLING, Enemy.Kind.ICEBREAKER, Enemy.Kind.FROSTWEAVER,
+		Enemy.Kind.FIREIMP, Enemy.Kind.HELLDEMON,
 		Enemy.Kind.MINI_BOSS, Enemy.Kind.PINELORD, Enemy.Kind.SNOWKING, Enemy.Kind.BOSS,
 	]
 	_codex_viewports.clear()
@@ -1067,6 +1308,10 @@ func _codex_preview(k: int, d: Dictionary) -> Control:
 			model = FrostlingModel.build(1.0)
 		elif k == Enemy.Kind.PINELORD:
 			model = PineBossModel.build(1.0)
+		elif k == Enemy.Kind.HELLDEMON:
+			model = HellDemonModel.build(1.0)
+		elif k == Enemy.Kind.FIREIMP:
+			model = FireImpModel.build(1.0)
 	if model == null:
 		var tex := TextureLib.get_texture("enemy_%s" % _codex_suffix(k))
 		if tex != null:
@@ -1170,6 +1415,10 @@ func _codex_suffix(k: int) -> String:
 			return "snowking"
 		Enemy.Kind.PINELORD:
 			return "pinelord"
+		Enemy.Kind.HELLDEMON:
+			return "helldemon"
+		Enemy.Kind.FIREIMP:
+			return "fireimp"
 		_:
 			return "grunt"
 
@@ -1584,7 +1833,7 @@ func refresh() -> void:
 	# 水晶无敌时给个常驻标记：面板关掉以后也要一眼看出现在扣不扣血
 	lbl_lives.text = "生命  %d%s" % [
 		GameState.lives, "  ∞ 无敌" if GameState.crystal_invincible else ""]
-	lbl_gold.text = "金币  %d" % GameState.gold
+	lbl_gold.text = "%d" % GameState.gold
 	lbl_best.text = "最高  %d 波" % GameState.best_wave
 
 	var parts: Array[String] = []
@@ -1619,21 +1868,27 @@ func refresh() -> void:
 	if float(b.get("refund", 0.5)) > 0.501: parts.append("回收%d%%" % int(float(b["refund"]) * 100.0))
 	lbl_buff.text = " ".join(parts) if parts.size() > 0 else "暂无强化"
 
-	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]
 	var picked: int = int(main.get("build_kind")) if main != null else -1
-	for i in range(shop_btns.size()):
-		var k: int = kinds[i]
+	for i in range(SHOP_KINDS.size()):
+		var k: int = SHOP_KINDS[i]
 		var d: Dictionary = Tower.DATA[k]
 		var sb: Button = shop_btns[i]
+		var name_lbl: Label = shop_name_lbls[i]
+		var cost_lbl: Label = shop_cost_lbls[i]
+		var sel: Panel = shop_sel_frames[i]
+		sel.visible = false
 		if Tower.is_unlocked(k):
 			sb.disabled = false
-			sb.text = "%s\n%d金" % [d["name"], d["cost"]]
+			name_lbl.text = str(d["name"])
+			cost_lbl.text = "%d 金" % int(d["cost"])
 			sb.tooltip_text = "%s：%s" % [d["name"], d["desc"]]
-			sb.modulate = Color(0.60, 1.0, 0.70) if k == picked else Color(1, 1, 1)
+			sb.modulate = Color(1, 1, 1)
+			sel.visible = (k == picked)
 		else:
 			# 未解锁：灰掉并写明解锁波次，玩家能提前规划金币
 			sb.disabled = true
-			sb.text = "未解锁\n第 %d 波" % Tower.unlock_wave(k)
+			name_lbl.text = "未解锁"
+			cost_lbl.text = "第 %d 波" % Tower.unlock_wave(k)
 			sb.tooltip_text = "%s 将在第 %d 波解锁" % [d["name"], Tower.unlock_wave(k)]
 			sb.modulate = Color(0.55, 0.55, 0.55)
 
@@ -1647,22 +1902,39 @@ func refresh() -> void:
 			set_selected_tower(null)
 
 
+func _set_wave_style(style: StyleBoxTexture) -> void:
+	btn_wave.add_theme_stylebox_override("normal", style)
+	btn_wave.add_theme_stylebox_override("hover", style)
+	btn_wave.add_theme_stylebox_override("pressed", style)
+
+
 func _refresh_wave_button() -> void:
 	if btn_wave == null or main == null:
 		return
-	# 每次重刷先恢复默认样式，首领波再单独覆盖成红色
-	btn_wave.remove_theme_color_override("font_color")
+	# 每次重刷先恢复默认状态，首领波 / 忙碌 / 通关再单独覆盖
 	btn_wave.modulate = Color(1.0, 1.0, 1.0)
+	wave_icon.modulate = Color(1.0, 1.0, 1.0)
+	wave_title.remove_theme_color_override("font_color")
+	wave_sub.add_theme_color_override("font_color", GOLD_COLOR)
+	_set_wave_style(_wave_style_gold)
+	btn_wave.add_theme_stylebox_override("disabled", _wave_style_locked)
 
 	if GameState.wave >= Waves.TOTAL and not bool(main.get("endless")):
-		btn_wave.text = "已通关"
+		wave_title.text = "已通关"
+		wave_title.add_theme_color_override("font_color", Color(0.62, 0.64, 0.68))
+		wave_sub.text = ""
+		wave_icon.modulate = Color(0.55, 0.55, 0.55)
 		btn_wave.disabled = true
 		btn_wave.tooltip_text = ""
 		return
 	var busy: bool = bool(main.get("wave_active"))
 	btn_wave.disabled = busy
 	if busy:
-		btn_wave.text = "战斗进行中…"
+		btn_wave.add_theme_stylebox_override("disabled", _wave_style_wood)
+		wave_title.text = "战斗进行中…"
+		wave_title.add_theme_color_override("font_color", Color(0.72, 0.74, 0.78))
+		wave_sub.text = ""
+		wave_icon.modulate = Color(0.55, 0.55, 0.55)
 		btn_wave.tooltip_text = ""
 		return
 
@@ -1676,11 +1948,14 @@ func _refresh_wave_button() -> void:
 	btn_wave.tooltip_text = "下一波：" + full
 	if boss != "":
 		# 首领波：按钮本身直接预警，玩家在开战前就能调整阵型
-		btn_wave.text = "⚠ 首领波 · %s\n开始第 %d 波" % [boss, next]
-		btn_wave.add_theme_color_override("font_color", Color(1.0, 0.40, 0.40))
-		btn_wave.modulate = Color(1.0, 0.88, 0.88)
+		_set_wave_style(_wave_style_red)
+		wave_title.text = "⚠ 首领波 · %s" % boss
+		wave_sub.text = "开始第 %d 波" % next
+		wave_title.add_theme_color_override("font_color", Color(1.0, 0.94, 0.90))
+		wave_sub.add_theme_color_override("font_color", Color(1.0, 0.82, 0.62))
 	else:
-		btn_wave.text = "开始第 %d 波\n%s" % [next, _preview_short(full)]
+		wave_title.text = "开始第 %d 波" % next
+		wave_sub.text = _preview_short(full)
 
 
 ## 波次预告缓存：refresh() 每次金币变化都会调用，不能每次都重建数组再洗牌
@@ -2124,13 +2399,13 @@ func update_speed(s: float) -> void:
 
 
 func update_shop_highlight(build_kind: int) -> void:
-	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]
-	for i in range(shop_btns.size()):
-		var k: int = kinds[i]
+	for i in range(SHOP_KINDS.size()):
+		var k: int = SHOP_KINDS[i]
 		var b: Button = shop_btns[i]
+		var sel: Panel = shop_sel_frames[i]
 		if not Tower.is_unlocked(k):
 			b.modulate = Color(0.55, 0.55, 0.55)
-		elif k == build_kind:
-			b.modulate = Color(0.60, 1.0, 0.70)
+			sel.visible = false
 		else:
 			b.modulate = Color(1, 1, 1)
+			sel.visible = (k == build_kind)

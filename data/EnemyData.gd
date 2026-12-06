@@ -2,7 +2,7 @@ class_name EnemyData
 ## 敌人数值配置（外置数据文件）。调整血量/速度/奖励/颜色/描述只改这里。
 ## 注意：Kind 枚举顺序需与 Enemy.gd 中的 enum 保持完全一致。
 
-enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD }
+enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD, HELLDEMON, FIREIMP }
 
 ## ---------------------------------------------------------------- 首领专属技能
 ## 技能逻辑在 Enemy._tick_boss_skill() 里，这里只管数值 —— 想调强度只改下面这些常量。
@@ -131,4 +131,14 @@ const DATA := {
 	# 一棵会走路的霜松 —— 三层树冠 + 树枝手臂 + 树根脚 + 树顶冰晶。
 	# 技能沿用「小首领」的战吼，但半血「扎根」召唤的是霜崽（冰原杂兵）。
 	Kind.PINELORD: {"name": "霜松", "hp": 680.0, "speed": 1.30, "reward": 85, "color": Color(0.20, 0.52, 0.34), "size": 2.35, "flying": false, "armor": 0.10, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.55, "desc": "霜渊的小首领：一棵会走路的霜松，护甲减免 10%。技能①战吼：每 8 秒给周围小怪 +30% 移速 3 秒；技能②扎根：半血时召唤 2 只霜崽"},
+	# 第三张图「炎龙洞穴」的专属精英：外观是程序化 3D 造型（scripts/HellDemonModel.gd）。
+	# 造型参照用户给的炎角牛魔原画：橙红肌肉躯干、白色巨角、金黄肩甲与拳棘、发光黄眼、深色蹄。
+	# size 1.30：模型高 ≈1.94×size → 实测身高 ≈2.52，介于小首领（2.23）与大首领（3.5）之间，
+	# 肩宽仍明显比重甲大一圈；再大就会比大首领还高。
+	Kind.HELLDEMON: {"name": "熔岩恶魔", "hp": 360.0, "speed": 1.22, "reward": 30, "color": Color(0.95, 0.42, 0.08), "size": 1.30, "flying": false, "armor": 0.20, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的熔岩牛魔：橙红肌肉上缠着熔岩裂纹，白角、金肩甲、巨拳上的金棘；护甲减免 20%，体型大、移动慢，适合用炮塔 / 闪电塔集火"},
+	# 第三张图「炎龙洞穴」的常规小怪：外观是程序化 3D 造型（scripts/FireImpModel.gd）。
+	# 造型参照用户给的小恶魔原画：橙红小身板、白角、发光黄绿眼、獠牙、手举火球、火焰尾尖。
+	# size 0.62：模型高 ≈1.60×size → 实测身高 ≈1.0，比霜崽略大一点，
+	# 靠「跑得快 + 数量多」压人；火球只是造型，没有额外技能。
+	Kind.FIREIMP: {"name": "火苗小鬼", "hp": 46.0, "speed": 2.90, "reward": 9, "color": Color(1.0, 0.48, 0.08), "size": 0.62, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的小恶魔：举着火球、跑得飞快，但血薄；一多起来容易漏怪，箭塔 / 闪电塔点掉最省事"},
 }

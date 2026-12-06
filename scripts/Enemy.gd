@@ -3,7 +3,7 @@ class_name Enemy
 ## 敌人：沿 GameGrid 生成的固定路线行进，支持减速、血条、漏怪扣血。
 ## 固定路线下建塔不会改变行进路径，所以战斗中不再重算；repath() 仅作兜底保留。
 
-enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD }
+enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD, HELLDEMON, FIREIMP }
 
 const DATA := EnemyData.DATA
 
@@ -827,6 +827,12 @@ func _build(d: Dictionary) -> void:
 	elif kind == Kind.PINELORD:
 		_build_pinelord_body(s)
 		sprite_ok = true
+	elif kind == Kind.HELLDEMON:
+		_build_hell_demon_body(s)
+		sprite_ok = true
+	elif kind == Kind.FIREIMP:
+		_build_fire_imp_body(s)
+		sprite_ok = true
 
 	# 优先用 res://models/enemies/enemy_<类型>.glb（放了模型就不再用程序化几何）
 	if not sprite_ok and not _build_custom_body(s):
@@ -886,7 +892,7 @@ func _build(d: Dictionary) -> void:
 	# 1.05*s+0.25 让大小怪的血条都贴着脑袋，不会因为放大而飘到半空。
 	# 3D 造型（霜崽 / 雪人王 / 霜松）的头顶就是 _body_h，用同一套公式会飘出去一截。
 	var bar_y := 1.05 * s + 0.25
-	if kind == Kind.FROSTLING or kind == Kind.SNOWKING or kind == Kind.PINELORD:
+	if kind == Kind.FROSTLING or kind == Kind.SNOWKING or kind == Kind.PINELORD or kind == Kind.HELLDEMON or kind == Kind.FIREIMP:
 		bar_y = _body_h + 0.20
 	_build_bar(bar_y, bar_w)
 
@@ -926,6 +932,16 @@ func _build_frostling_body(s: float) -> void:
 ## 霜松（小 boss）：程序化 3D 造型（组成见 PineBossModel）
 func _build_pinelord_body(s: float) -> void:
 	_attach_model_body(PineBossModel.build(s), 1.57 * s)
+
+
+## 熔岩恶魔（第三张图精英）：程序化 3D 造型（组成见 HellDemonModel）
+func _build_hell_demon_body(s: float) -> void:
+	_attach_model_body(HellDemonModel.build(s), 1.78 * s)
+
+
+## 火苗小鬼（第三张图常规小怪）：程序化 3D 造型（组成见 FireImpModel）
+func _build_fire_imp_body(s: float) -> void:
+	_attach_model_body(FireImpModel.build(s), 1.55 * s)
 
 
 ## 把程序化 3D 造型挂到 _body 上：
@@ -1025,6 +1041,10 @@ func slot_suffix() -> String:
 			return "snowking"
 		Kind.PINELORD:
 			return "pinelord"
+		Kind.HELLDEMON:
+			return "helldemon"
+		Kind.FIREIMP:
+			return "fireimp"
 		Kind.MINI_BOSS:
 			return "miniboss"
 		Kind.FLYER:

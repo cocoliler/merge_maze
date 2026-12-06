@@ -91,6 +91,8 @@ static func boss_name(wave: int, opts: Dictionary = {}) -> String:
 ##                 比碎冰者更少：每波最多 3 只，第 4 波起出现。
 ##   "frostling"   本图有霜崽（冰原小怪）→ 混入小杂兵，每波最多 8 只，第 2 波起出现。
 ##                 它**自己砸不开冰面**，要等碎冰者把湖凿开以后才走水下段。
+##   "hellfire"    本图是炎龙洞穴 → 第 2 波起混入熔岩恶魔，每波最多 2 只。
+##   "fireimp"     本图是炎龙洞穴 → 火苗小鬼从第 1 波就混编，每波最多 10 只（快、脆、量大）。
 ##   "big_boss"    第 10 波（以及无尽每 10 波）的压轴首领换成谁，默认 Enemy.Kind.BOSS。
 ##                 霜渊用 Enemy.Kind.SNOWKING（雪人王：丢雪球压塔攻速）。
 static func plan(wave: int, opts: Dictionary = {}) -> Array:
@@ -99,6 +101,8 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 	var icebreak := bool(opts.get("icebreaker", false))
 	var weaver := bool(opts.get("frostweaver", false))
 	var frostling := bool(opts.get("frostling", false))
+	var hellfire := bool(opts.get("hellfire", false))
+	var fireimp := bool(opts.get("fireimp", false))
 	var boss_kind := big_boss_kind(opts)
 	var mini_kind := mini_boss_kind(opts)
 
@@ -114,6 +118,14 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 		# 体型小、跑得快，靠数量压人：上限 8 只，别把一波塞成「霜崽海」
 		for i in range(clampi(n - 1, 2, 8)):
 			list.append(Enemy.Kind.FROSTLING)
+	if hellfire and n >= 2:
+		# 熔岩恶魔是高护甲精英，数量不能多；第 2 波先来 1 只，第 3 波起最多 2 只
+		for i in range(clampi(n - 1, 1, 2)):
+			list.append(Enemy.Kind.HELLDEMON)
+	if fireimp:
+		# 火苗小鬼是本图的常规杂兵：第 1 波就混进来，按波次递增，上限 10 只
+		for i in range(clampi(n + 1, 3, 10)):
+			list.append(Enemy.Kind.FIREIMP)
 	if n >= 3:
 		for i in range(n * 2):
 			list.append(Enemy.Kind.RUNNER)

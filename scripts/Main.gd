@@ -1434,6 +1434,12 @@ func _wave_opts() -> Dictionary:
 		opts["frostling"] = true
 	if bool(md.get("frostweaver", false)):
 		opts["frostweaver"] = true
+	# 炎龙洞穴的专属精英：熔岩恶魔从第 2 波起混入
+	if bool(md.get("hellfire", false)):
+		opts["hellfire"] = true
+	# 炎龙洞穴的常规小怪：火苗小鬼从第 1 波就混编
+	if bool(md.get("fireimp", false)):
+		opts["fireimp"] = true
 	# 本图的压轴首领：霜渊是雪人王（丢雪球压塔攻速），没配置就还是通用大首领
 	if bool(md.get("snowking", false)):
 		opts["big_boss"] = Enemy.Kind.SNOWKING
