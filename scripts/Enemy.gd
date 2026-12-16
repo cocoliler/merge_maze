@@ -3,7 +3,7 @@ class_name Enemy
 ## 敌人：沿 GameGrid 生成的固定路线行进，支持减速、血条、漏怪扣血。
 ## 固定路线下建塔不会改变行进路径，所以战斗中不再重算；repath() 仅作兜底保留。
 
-enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD, HELLDEMON, FIREIMP }
+enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD, HELLDEMON, FIREIMP, MAGMAGOLEM, FIREBAT }
 
 const DATA := EnemyData.DATA
 
@@ -199,18 +199,28 @@ var _roll_locked: bool = false        # 路程过半后封存技能：一旦判�
 var _hold_timer: float = 0.0
 var _hold_t: float = 0.0
 
+## 火翼蝠魔的火墙计时：到点就在身下这段路上挑一侧点墙（挡 3 个塔位）
+var _fw_timer: float = 0.0
+
+## 破浆而出：> 0 时整只沉在熔岩湖面以下，边上升边从喷发的火柱里钻出来。
+## 由 Main 在「从湖里刷出火翼蝠魔」时传入；普通出怪点刷出来的默认 0。
+var _emerge_total: float = 0.0
+var _emerge_left: float = 0.0
+
 # ---------------------------------------------------------------- 生成
 
 ## swim：碎冰者的「水面段」在 cells 里的首尾下标（Vector2i(-1,-1) = 全程不下水）。
 ## 传 cells 下标而不是 path_world 下标，是因为调用方本来就是按格子算的；
 ## 这里统一 +1 换成 path_world 下标（[0] 是出生点）。
+## emerge > 0：从熔岩湖里破浆而出（火翼蝠魔专用），这段时间沉在湖面下、不可锁定。
 func spawn(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scale: float, wave: int,
-		swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0) -> void:
-	_init_enemy(k, start_pos, world_path, hp_scale, wave, -1, swim, hold)
+		swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0, emerge: float = 0.0) -> void:
+	_init_enemy(k, start_pos, world_path, hp_scale, wave, -1, swim, hold, emerge)
 
 
 func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scale: float, wave: int,
-		reward_override: int, swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0) -> void:
+		reward_override: int, swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0,
+		emerge: float = 0.0) -> void:
 	kind = k
 	var d: Dictionary = DATA[k]
 	max_hp = float(d["hp"]) * hp_scale
@@ -251,6 +261,9 @@ func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scal
 	# 入口驻守（只有被 Main 指定了时长才会 > 0，上帝模式刷出来的照常走）
 	_hold_timer = maxf(hold, 0.0)
 	_hold_t = 0.0
+	_fw_timer = float(EnemyData.FIREWALL_FIRST) if k == Kind.FIREBAT else 0.0
+	_emerge_total = maxf(emerge, 0.0)
+	_emerge_left = _emerge_total
 	_cloaked = false
 	_cloak_timer = 0.0
 	_dot_dps = 0.0
@@ -303,6 +316,15 @@ func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scal
 	add_to_group("enemies")
 	_roll_elites(wave)
 	_build(d)
+	# 破浆而出：先整只沉到熔岩湖面以下（湖面不透明，玩家只看到翻涌的岩浆），
+	# 血条也先藏起来 —— 不然一道血条悬在湖面上，等于提前把「它要从这出来」漏给玩家。
+	if _emerge_total > 0.0:
+		_body.position.y = -_body_h - 0.15
+		# 熔岩面是半透明发光材质、不挡渲染：只靠「沉下去」藏不住，必须显式隐藏。
+		# 等身体升到湖面以上一段时间（见飞行分支的 k > 0.35）再露头。
+		_body.visible = false
+		if _bar_root != null:
+			_bar_root.visible = false
 	if cloak:
 		_cloaked = true
 		_apply_cloak_visual()
@@ -833,6 +855,12 @@ func _build(d: Dictionary) -> void:
 	elif kind == Kind.FIREIMP:
 		_build_fire_imp_body(s)
 		sprite_ok = true
+	elif kind == Kind.MAGMAGOLEM:
+		_build_magma_golem_body(s)
+		sprite_ok = true
+	elif kind == Kind.FIREBAT:
+		_build_fire_bat_body(s)
+		sprite_ok = true
 
 	# 优先用 res://models/enemies/enemy_<类型>.glb（放了模型就不再用程序化几何）
 	if not sprite_ok and not _build_custom_body(s):
@@ -892,7 +920,7 @@ func _build(d: Dictionary) -> void:
 	# 1.05*s+0.25 让大小怪的血条都贴着脑袋，不会因为放大而飘到半空。
 	# 3D 造型（霜崽 / 雪人王 / 霜松）的头顶就是 _body_h，用同一套公式会飘出去一截。
 	var bar_y := 1.05 * s + 0.25
-	if kind == Kind.FROSTLING or kind == Kind.SNOWKING or kind == Kind.PINELORD or kind == Kind.HELLDEMON or kind == Kind.FIREIMP:
+	if kind == Kind.FROSTLING or kind == Kind.SNOWKING or kind == Kind.PINELORD or kind == Kind.HELLDEMON or kind == Kind.FIREIMP or kind == Kind.MAGMAGOLEM or kind == Kind.FIREBAT:
 		bar_y = _body_h + 0.20
 	_build_bar(bar_y, bar_w)
 
@@ -942,6 +970,16 @@ func _build_hell_demon_body(s: float) -> void:
 ## 火苗小鬼（第三张图常规小怪）：程序化 3D 造型（组成见 FireImpModel）
 func _build_fire_imp_body(s: float) -> void:
 	_attach_model_body(FireImpModel.build(s), 1.55 * s)
+
+
+## 炎岩巨魔（第三张图岩石重甲）：程序化 3D 造型（组成见 MagmaGolemModel）
+func _build_magma_golem_body(s: float) -> void:
+	_attach_model_body(MagmaGolemModel.build(s), 1.42 * s)
+
+
+## 火翼蝠魔（第三张图飞行怪）：程序化 3D 造型（组成见 FireBatModel）
+func _build_fire_bat_body(s: float) -> void:
+	_attach_model_body(FireBatModel.build(s), 1.32 * s)
 
 
 ## 把程序化 3D 造型挂到 _body 上：
@@ -1045,6 +1083,10 @@ func slot_suffix() -> String:
 			return "helldemon"
 		Kind.FIREIMP:
 			return "fireimp"
+		Kind.MAGMAGOLEM:
+			return "magmagolem"
+		Kind.FIREBAT:
+			return "firebat"
 		Kind.MINI_BOSS:
 			return "miniboss"
 		Kind.FLYER:
@@ -1276,6 +1318,9 @@ func _process(delta: float) -> void:
 	if kind == Kind.SNOWKING:
 		_tick_roll(delta)
 	_tick_ice_armor(delta)
+	# 火翼蝠魔：飞行辅助，路过道路时在塔多的那一侧点一道火墙
+	if kind == Kind.FIREBAT:
+		_tick_fire_wall(delta)
 
 	if heal > 0.0:
 		_heal_timer -= delta
@@ -1359,6 +1404,9 @@ func _process(delta: float) -> void:
 		fdir.y = 0.0
 		var fdist := fdir.length()
 		var fstep := base_speed * speed_mul() * delta
+		# 破浆而出：刚钻出湖面时先慢慢升空，别一出生就窜出去，喷发演出才跟得上
+		if _emerge_left > 0.0:
+			fstep *= 0.25
 		if fdist <= fstep:
 			progress += fdist
 			_leak()
@@ -1367,7 +1415,18 @@ func _process(delta: float) -> void:
 		progress += fstep
 		if fdist > 0.0001:
 			_body.rotation.y = atan2(fdir.x, fdir.z)
-		_body.position.y = sin(progress * 3.0) * 0.08 + 0.3
+		if _emerge_left > 0.0:
+			_emerge_left = maxf(_emerge_left - delta, 0.0)
+			var k := 1.0 - _emerge_left / maxf(_emerge_total, 0.001)
+			# ease-out：先猛地窜出湖面，再稳稳停在飞行高度
+			_body.position.y = lerpf(-_body_h - 0.15, 0.3, 1.0 - pow(1.0 - k, 2.4))
+			# 身体大半露出湖面之后才显形：太早露头会从半透明的熔岩面下透出轮廓
+			if not _body.visible and k > 0.35:
+				_body.visible = true
+			if _emerge_left <= 0.0 and _bar_root != null:
+				_bar_root.visible = true
+		else:
+			_body.position.y = sin(progress * 3.0) * 0.08 + 0.3
 		return
 
 	if path_idx >= path_world.size():
@@ -1639,6 +1698,110 @@ func _ice_armor_aura() -> void:
 		Color(0.78, 0.97, 1.0), 0.75, 0.30)
 	if cast > 0:
 		Sound.play("levelup", -12.0)
+
+# ---------------------------------------------------------------- 火墙（火翼蝠魔）
+
+## 火翼蝠魔的技能：冷却到点后，在身下这段道路上挑一侧点起一道火墙。
+## 选哪一侧：看火墙覆盖范围内两边各有多少塔，选多的那一边 ——
+## 「挡这一侧」意味着那一侧所有炮塔整座哑火，所以挡塔多的一侧收益最大。
+## 附近没有塔 / 离道路太远就不放，1 秒后再找（不白烧冷却）。
+func _tick_fire_wall(delta: float) -> void:
+	if _fw_timer > 0.0:
+		_fw_timer -= delta
+		return
+	# 快到家了：墙挡不住家门口的塔，还会把守军自己封住，没必要放
+	if global_position.distance_to(direct_target) < 5.0:
+		return
+	var spot := _fire_wall_spot()
+	if spot.is_empty():
+		_fw_timer = 1.0
+		return
+	var host := _fire_wall_host()
+	if host == null:
+		return
+	var center: Vector3 = spot["center"]
+	var wall := FireWall.new()
+	wall.name = "FireWall"
+	_fw_timer = float(EnemyData.FIREWALL_INTERVAL)
+	host.add_child(wall)
+	wall.setup(center, spot["along"], spot["side"],
+		float(EnemyData.FIREWALL_LENGTH), float(EnemyData.FIREWALL_TIME))
+	# 起墙反馈：一圈橙色冲击环 + 「火墙」飘字，玩家能立刻明白这一侧的塔为什么哑了
+	var fx := get_parent()
+	if fx != null:
+		Fx.ring(fx, center, Color(1.0, 0.42, 0.10), 3.4, 0.6)
+		Fx.damage_number(fx, center + Vector3(0.0, 2.2, 0.0), "火墙", Color(1.0, 0.62, 0.22), false)
+	Sound.play("explosion", -16.0)
+
+
+## 找「脚下这段路」：离自己最近的道路点 + 这一段的方向，再挑出要挡的一侧。
+## 火翼蝠魔是直线飞行的，未必踩在路上；墙必须立在路上才挡得住两侧塔位，
+## 所以取最近路点，而不是直接用自己的坐标。返回 {} 表示这一刻不适合放墙。
+func _fire_wall_spot() -> Dictionary:
+	if path_world.size() < 3:
+		return {}
+	var best := -1
+	var best_d := INF
+	for i in range(1, path_world.size()):
+		var p: Vector3 = path_world[i]
+		var d := Vector2(p.x - global_position.x, p.z - global_position.z).length_squared()
+		if d < best_d:
+			best_d = d
+			best = i
+	var road_range := float(EnemyData.FIREWALL_ROAD_RANGE)
+	if best < 0 or best_d > road_range * road_range:
+		return {}
+	var prev: Vector3 = path_world[maxi(best - 1, 0)]
+	var next: Vector3 = path_world[mini(best + 1, path_world.size() - 1)]
+	var along := Vector3(next.x - prev.x, 0.0, next.z - prev.z)
+	if along.length() < 0.0001:
+		return {}
+	along = along.normalized()
+	var center: Vector3 = path_world[best]
+	# 垂直于道路的法线：wall.blocks_tower() 用 side.dot(rel) 的符号区分「被挡的那一侧」
+	var normal := Vector3(-along.z, 0.0, along.x)
+	var half := float(EnemyData.FIREWALL_LENGTH) * 0.5
+	var reach := float(EnemyData.FIREWALL_TOWER_RANGE)
+	var dead := float(EnemyData.FIREWALL_SIDE_DEADZONE)
+	var pos_n := 0
+	var neg_n := 0
+	for t in get_tree().get_nodes_in_group("towers"):
+		if t == null or not is_instance_valid(t):
+			continue
+		var tp: Vector3 = t.global_position
+		var rel := Vector3(tp.x - center.x, 0.0, tp.z - center.z)
+		if absf(rel.dot(along)) > half:
+			continue
+		var perp := rel.dot(normal)
+		if absf(perp) > reach or absf(perp) <= dead:
+			continue
+		if perp > 0.0:
+			pos_n += 1
+		else:
+			neg_n += 1
+	if pos_n == 0 and neg_n == 0:
+		return {}
+	# 挡塔多的那一侧；两边一样多时取 normal 正向（俯视下的同一个方向，行为稳定）
+	var side := normal if pos_n >= neg_n else -normal
+	return {"center": center, "along": along, "side": side}
+
+
+## 火墙挂到 Main 下的独立容器：它比这一波活得久（收波时统一清），
+## 不能跟着 enemies_root 一起被清场 —— 否则最后一波收尾时墙会瞬间消失。
+func _fire_wall_host() -> Node:
+	var par := get_parent()
+	if par == null:
+		return null
+	var main := par.get_parent()
+	if main == null:
+		return par
+	var host := main.get_node_or_null("FireWalls")
+	if host == null:
+		host = Node3D.new()
+		host.name = "FireWalls"
+		host.process_mode = Node.PROCESS_MODE_PAUSABLE
+		main.add_child(host)
+	return host
 
 
 ## 套冰甲：已有的不叠加，只把数值补到更高、时长刷新。
@@ -1930,7 +2093,8 @@ func apply_vuln(amount: float, duration: float) -> void:
 ## 冰面不透明，水下这只只能靠冰面上的波纹圈 / 冰下暗影读位置；
 ## 雾里的则彻底看不见 —— 只有当它走出雾、`_in_fog` 翻回 false 才重新进入可选目标列表。
 func is_hidden() -> bool:
-	return (cloak and _cloaked) or _rolled or _swimming or _in_fog
+	# 破浆而出期间整只沉在湖面下：看不见，也不该被塔隔着一层岩浆锁定
+	return (cloak and _cloaked) or _rolled or _swimming or _in_fog or _emerge_left > 0.0
 
 
 ## 迷雾进出检测：每 FOG_CHECK_INTERVAL 秒查一次团雾，状态变化时才改显隐

@@ -2,7 +2,7 @@ class_name EnemyData
 ## 敌人数值配置（外置数据文件）。调整血量/速度/奖励/颜色/描述只改这里。
 ## 注意：Kind 枚举顺序需与 Enemy.gd 中的 enum 保持完全一致。
 
-enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD, HELLDEMON, FIREIMP }
+enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD, HELLDEMON, FIREIMP, MAGMAGOLEM, FIREBAT }
 
 ## ---------------------------------------------------------------- 首领专属技能
 ## 技能逻辑在 Enemy._tick_boss_skill() 里，这里只管数值 —— 想调强度只改下面这些常量。
@@ -75,6 +75,24 @@ const ROLL_BASE_RADIUS := 0.50     # 空球半径
 const ROLL_RADIUS_STEP := 0.18     # 每卷一只球变大多少
 const ROLL_ENRAGE_COEF := 0.6      # 半血「暴雪」后冷却缩短
 
+## ---------------------------------------------------------------- 火翼蝠魔的火墙
+## 火翼蝠魔是第三张图的飞行辅助怪：沿**道路**点一道火墙，封掉这一侧炮塔的火力。
+## 墙沿道路铺开（所以能同时罩住三个相邻塔位），只挡「被点着的那一侧」的塔 ——
+## 另一侧的塔照常打，逼玩家把火力分到两边、并且优先打掉它。
+## 墙长按世界单位算：一格 = 2，3 格 = 6，正好盖住三个塔位。
+const FIREWALL_FIRST := 2.4        # 首次放墙延迟：登场先飞一段，别在家门口就开始封路
+const FIREWALL_INTERVAL := 9.5     # 冷却（墙自己不叠：上一道熄灭后再过 2.5 秒）
+const FIREWALL_TIME := 7.0         # 一道墙存在多久
+const FIREWALL_LENGTH := 6.0       # 墙长 = 3 格
+const FIREWALL_TOWER_RANGE := 5.4  # 判断「这一侧有几座塔」的横向范围：塔位离路中线 4，留一点余量
+const FIREWALL_SIDE_DEADZONE := 0.6  # 离路中线这么近的塔不计入任何一侧（避免骑墙的系统塔来回翻面）
+const FIREWALL_ROAD_RANGE := 9.0   # 离最近路段超过这个距离就不放（飞行怪抄近路时会离路很远，太严就永远不放）
+
+## 破浆而出：火翼蝠魔不从出怪点走，而是从中央熔岩湖岸边钻出来。
+## 这段时间里它整只沉在湖面以下（不可锁定、血条隐藏），配合 LavaEruption 的喷发升到飞行高度。
+## 0.95 秒：喷发火柱正好升到最高点，它从火里钻出来，玩家一眼就能看见。
+const FIREBAT_EMERGE := 0.95
+
 ## ---------------------------------------------------------------- 霜语者的冰甲
 ## 每 ICE_ARMOR_INTERVAL 秒，给 ICE_ARMOR_RADIUS 内的同伴套一层吸收伤害的护盾。
 ## 护盾量按**挨打那只怪自己的最大生命**算 —— 不这么写的话，后期血量成长起来，
@@ -141,4 +159,14 @@ const DATA := {
 	# size 0.62：模型高 ≈1.60×size → 实测身高 ≈1.0，比霜崽略大一点，
 	# 靠「跑得快 + 数量多」压人；火球只是造型，没有额外技能。
 	Kind.FIREIMP: {"name": "火苗小鬼", "hp": 46.0, "speed": 2.90, "reward": 9, "color": Color(1.0, 0.48, 0.08), "size": 0.62, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的小恶魔：举着火球、跑得飞快，但血薄；一多起来容易漏怪，箭塔 / 闪电塔点掉最省事"},
+	# 第三张图「炎龙洞穴」的岩石重甲：外观是程序化 3D 造型（scripts/MagmaGolemModel.gd）。
+	# 造型参照用户给的熔岩石人原画：碎岩堆成的宽厚躯体、橙红熔岩裂缝、头顶火冠、发光黄眼、岩石巨拳。
+	# size 1.45：模型高 ≈1.50×size → 实测身高 ≈2.18；宽肩 + 巨拳让它在路上显得比实际更高。
+	Kind.MAGMAGOLEM: {"name": "炎岩巨魔", "hp": 560.0, "speed": 0.90, "reward": 26, "color": Color(0.42, 0.32, 0.28), "size": 1.45, "flying": false, "armor": 0.25, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的岩石巨魔：熔岩把碎岩黏成一体，护甲减免 25%，移动极慢、血量很厚；适合炮塔持续输出，闪电塔的连锁也能顺手带走旁边的小鬼"},
+	# 第三张图「炎龙洞穴」的飞行辅助：外观是程序化 3D 造型（scripts/FireBatModel.gd）。
+	# 造型参照用户给的火蝠原画：橙红蝠魔、奶白弯角、黄绿发光眼、展开的蝙蝠翼、下垂的带爪前肢。
+	# 它不从出怪点走：从中央熔岩湖岸破浆而出（喷发见 scripts/LavaEruption.gd），再直线飞向基地；
+	# 路过道路时挑「塔多的那一侧」点一道火墙。
+	# size 1.00：模型高 ≈1.32×size → 实测身高 ≈1.32（翼展 ≈3.2），飞起来还有 0.3 的高度偏移。
+	Kind.FIREBAT: {"name": "火翼蝠魔", "hp": 110.0, "speed": 2.05, "reward": 28, "color": Color(0.95, 0.32, 0.06), "size": 1.00, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "firewall": true, "desc": "炎龙洞穴的飞行辅助：从中央熔岩湖里破浆而出，再直线飞向基地；路过道路时会在塔多的那一侧点起一道火墙，墙后的炮塔整座哑火 7 秒（墙长 3 格，正好封住三个相邻塔位）。另一侧的塔照常输出 —— 把火力分到两边，优先把它打下来"},
 }

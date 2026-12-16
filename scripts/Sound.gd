@@ -21,6 +21,7 @@ func _ready() -> void:
 		"leak": _leak(),
 		"levelup": _levelup(),
 		"click": _click(),
+		"coin": _coin(),
 		"death": _death(),
 	}
 
@@ -165,6 +166,19 @@ static func _click() -> AudioStreamWAV:
 		var t := float(i) / SAMPLE_RATE
 		var env := pow(1.0 - float(i) / s.size(), 3.0)
 		s[i] = sin(TAU * 980.0 * t) * 0.45 * env
+	return _to_wav(s)
+
+
+## 金币到账：两声很短的清脆铃音（高音在前、更高的一下在后），
+## 像硬币落进钱袋。矿工塔每 5 秒响一次，音量由调用方压到 -11dB 以下，不会盖住战斗音。
+static func _coin() -> AudioStreamWAV:
+	var s := _buf(0.14)
+	for i in range(s.size()):
+		var t := float(i) / SAMPLE_RATE
+		var half := s.size() * 0.45
+		var env := pow(1.0 - float(i) / s.size(), 2.2)
+		var note := 1320.0 if float(i) < half else 1760.0
+		s[i] = sin(TAU * note * t) * 0.38 * env
 	return _to_wav(s)
 
 

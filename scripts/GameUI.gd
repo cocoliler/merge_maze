@@ -128,16 +128,17 @@ const GOLD_PANEL_SIZE := Vector2(240, 72)
 const GOLD_ICON_SIZE := 48
 const GOLD_COLOR := Color(0.960784, 0.858824, 0.407843)  # #F5DB68，与金币图标主色一致
 
-const SHOP_PANEL_SIZE := Vector2(1240, 132)
-const SHOP_BTN_SIZE := Vector2(126, 96)
+const SHOP_PANEL_SIZE := Vector2(1320, 132)
+const SHOP_BTN_SIZE := Vector2(120, 96)
 const WAVE_BTN_SIZE := Vector2(272, 104)
 const SHOP_KINDS := [
-	Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST,
+	Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.MINER, Tower.Kind.FROST,
 	Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON,
 ]
 const SHOP_ART := {
 	Tower.Kind.ARROW: "res://textures/ui/tower_arrow.png",
 	Tower.Kind.CANNON: "res://textures/ui/tower_cannon.png",
+	Tower.Kind.MINER: "res://textures/ui/tower_miner.png",
 	Tower.Kind.FROST: "res://textures/ui/tower_frost.png",
 	Tower.Kind.TESLA: "res://textures/ui/tower_tesla.png",
 	Tower.Kind.FLAME: "res://textures/ui/tower_flame.png",
@@ -1288,7 +1289,7 @@ func _build_codex() -> void:
 		Enemy.Kind.GRUNT, Enemy.Kind.RUNNER, Enemy.Kind.TANK,
 		Enemy.Kind.SHIELD, Enemy.Kind.HEALER, Enemy.Kind.SPLITTER, Enemy.Kind.CLOAK,
 		Enemy.Kind.FROSTLING, Enemy.Kind.ICEBREAKER, Enemy.Kind.FROSTWEAVER,
-		Enemy.Kind.FIREIMP, Enemy.Kind.HELLDEMON,
+		Enemy.Kind.FIREIMP, Enemy.Kind.MAGMAGOLEM, Enemy.Kind.HELLDEMON, Enemy.Kind.FIREBAT,
 		Enemy.Kind.MINI_BOSS, Enemy.Kind.PINELORD, Enemy.Kind.SNOWKING, Enemy.Kind.BOSS,
 	]
 	_codex_viewports.clear()
@@ -1312,6 +1313,10 @@ func _codex_preview(k: int, d: Dictionary) -> Control:
 			model = HellDemonModel.build(1.0)
 		elif k == Enemy.Kind.FIREIMP:
 			model = FireImpModel.build(1.0)
+		elif k == Enemy.Kind.MAGMAGOLEM:
+			model = MagmaGolemModel.build(1.0)
+		elif k == Enemy.Kind.FIREBAT:
+			model = FireBatModel.build(1.0)
 	if model == null:
 		var tex := TextureLib.get_texture("enemy_%s" % _codex_suffix(k))
 		if tex != null:
@@ -1419,6 +1424,10 @@ func _codex_suffix(k: int) -> String:
 			return "helldemon"
 		Enemy.Kind.FIREIMP:
 			return "fireimp"
+		Enemy.Kind.MAGMAGOLEM:
+			return "magmagolem"
+		Enemy.Kind.FIREBAT:
+			return "firebat"
 		_:
 			return "grunt"
 

@@ -14,6 +14,7 @@ var dot: float = 0.0
 var src_kind: int = -1          # 发射这发子弹的塔类型（用于元素联动）
 var src_level: int = 1          # 发射这发子弹的塔等级（用于命中特效分级）
 var src_mutation: String = ""   # 发射这发子弹的塔的变异 id（决定要不要放序列帧特效）
+var src_tower = null            # 发射这发子弹的塔（矿工塔靠它结算「击杀赏金」）
 var _hit_targets: Array = []
 var _last_pos := Vector3.ZERO
 var _origin := Vector3.ZERO      # 出膛位置：闪电塔拿它当电弧的起点
@@ -31,7 +32,7 @@ var _lob_start_y := 0.0
 const EXECUTE_HP_RATIO := 0.35
 
 
-func configure(t, dmg: float, spl: float, slw: float, st: float, crit: bool, sp: float, chn: int = 0, dot_dps: float = 0.0, kind: int = -1, lvl: int = 1, mut: String = "") -> void:
+func configure(t, dmg: float, spl: float, slw: float, st: float, crit: bool, sp: float, chn: int = 0, dot_dps: float = 0.0, kind: int = -1, lvl: int = 1, mut: String = "", tower = null) -> void:
 	target = t
 	damage = dmg
 	splash = spl
@@ -44,6 +45,7 @@ func configure(t, dmg: float, spl: float, slw: float, st: float, crit: bool, sp:
 	src_kind = kind
 	src_level = lvl
 	src_mutation = mut
+	src_tower = tower
 	_origin = global_position
 	if is_instance_valid(t):
 		_last_pos = t.global_position + Vector3(0.0, 0.7, 0.0)
@@ -67,6 +69,9 @@ const ARROW_LEN := 1.15
 ## 箭矢的方片节点。箭塔的子弹不是球，而是「一张始终正对镜头的箭」，见 _orient_arrow()。
 var _arrow_mi: MeshInstance3D = null
 
+## 矿工塔的矿石弹体（一小团有棱角的金块，飞行中自转）
+var _ore_mi: Node3D = null
+
 ## 箭矢飞行拖尾的发射间隔（秒）。每段之间留一点空隙，连起来才像一条跟着箭走的亮线，
 ## 又不会变成一根实心光柱。0.045 秒 ≈ 每飞 1.2 单位补一段。
 const ARROW_TRAIL_STEP := 0.045
@@ -79,6 +84,8 @@ func _build() -> void:
 	if _build_flask():
 		return
 	if _build_stone():
+		return
+	if _build_ore():
 		return
 	var r := 0.22 if is_crit else 0.16
 	var m := SphereMesh.new()
@@ -280,6 +287,41 @@ func _build_stone() -> bool:
 	return true
 
 
+## 矿工塔专用的矿石弹：三块互相歪着的金块拼成一团有棱角的「矿石」。
+## 不用球体：圆球看着像法术弹，矿石要能看出是「从矿道里扔出来的硬东西」。
+## 飞行中自转（见 _process），金面一闪一闪的，远处也能认出是矿工塔在开火。
+func _build_ore() -> bool:
+	if src_kind != TowerData.Kind.MINER:
+		return false
+	var ore := Node3D.new()
+	ore.name = "Ore"
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.79, 0.28)
+	mat.roughness = 0.42
+	mat.metallic = 0.35
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.62, 0.16)
+	mat.emission_energy_multiplier = 0.55
+	var chunks := [
+		Vector3(0.30, 0.22, 0.26),
+		Vector3(0.22, 0.30, 0.20),
+		Vector3(0.24, 0.19, 0.30),
+	]
+	var boost := 1.45 if is_crit else 1.0
+	for i in range(chunks.size()):
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = chunks[i] * boost
+		mi.mesh = bm
+		mi.material_override = mat
+		mi.rotation = Vector3(0.55 * i, 0.95 * i, 0.35 * i)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ore.add_child(mi)
+	add_child(ore)
+	_ore_mi = ore
+	return true
+
+
 func _process(delta: float) -> void:
 	if not GameState.running:
 		return
@@ -317,6 +359,10 @@ func _process(delta: float) -> void:
 			var t := clampf(_lob_travelled / _lob_total, 0.0, 1.0)
 			global_position.y = lerpf(_lob_start_y, dest.y, t) + sin(t * PI) * LOB_HEIGHT
 		look_at(global_position + dir, Vector3.UP)
+		# 矿石一边飞一边翻：三块金面的反光轮流亮起来，比一颗静止的金球显眼得多
+		if _ore_mi != null:
+			_ore_mi.rotation.x += delta * 5.0
+			_ore_mi.rotation.y += delta * 7.5
 
 
 ## 箭矢的飞行拖尾：每隔 ARROW_TRAIL_STEP 秒在身后补一小段曳光，连起来就是一条跟着箭走的亮线。
@@ -392,7 +438,10 @@ func _deal(e, dmg_coef: float = 1.0) -> void:
 	var show_num := is_crit or src_kind != TowerData.Kind.FLAME
 	# 火属性标记：霜语者的冰甲会被火烧得特别快（见 Enemy.take_damage）
 	var element := "fire" if src_kind == TowerData.Kind.FLAME else ""
-	e.take_damage(dmg, is_crit, show_num, element)
+	var died: bool = e.take_damage(dmg, is_crit, show_num, element)
+	# 矿工塔：这一下由它补的刀，才额外给一份赏金（溅射顺手打死的也算 —— 只要判定归这发子弹）
+	if died and src_tower != null and is_instance_valid(src_tower):
+		src_tower.on_kill_bounty(e)
 	_apply_effects(e)
 	# 火电联动：喷火塔命中「被闪电塔感电」的目标 → 引爆一次小范围爆炸
 	if src_kind == TowerData.Kind.FLAME and e.has_method("consume_shock") and e.consume_shock():
@@ -517,6 +566,10 @@ func _spawn_flash(pos: Vector3) -> void:
 	if src_kind == TowerData.Kind.ARROW:
 		_spawn_arrow_hit(pos)
 		return
+	# 矿工塔命中：一小簇金火星（没有溅射，所以同样不画冲击环）
+	if src_kind == TowerData.Kind.MINER:
+		_spawn_ore_hit(pos)
+		return
 	# 炮塔命中：放素材里的那团「烟 + 火花」（res://textures/fx_explosion.png）。
 	# 二级及以上换成更炸的「碎石 + 浓烟」版（fx_explosion_l2.png），没放图就沿用一级那张。
 	# 变异「攻城巨炮」再换成 9 帧序列（fx_siege_0…8：落石 → 聚拢 → 爆燃）。
@@ -582,6 +635,17 @@ func _spawn_poison(pos: Vector3) -> void:
 	pool.setup(at, pool_r, dot, pool_t)
 	Fx.flash(parent, pos, Color(0.55, 1.0, 0.32), 0.65, 0.20)
 	Fx.ring(parent, at, Color(0.42, 0.98, 0.28), maxf(splash, 1.4), 0.34)
+
+
+## 矿石命中：暖金闪光 + 一小簇金火星四散（和箭塔同一条思路：没溅射就不画环）。
+func _spawn_ore_hit(pos: Vector3) -> void:
+	var parent := get_parent()
+	if parent == null:
+		return
+	var boost := 1.5 if is_crit else 1.0
+	Fx.flash(parent, pos, Color(1.0, 0.86, 0.45), 0.24 * boost, 0.11)
+	Fx.sparks(parent, pos, Vector3.UP, Color(1.0, 0.82, 0.32),
+			int(6 * boost), PI, 4.2, 0.17, 0.24)
 
 
 ## 箭矢命中：箭尖扎进去的那一下 —— 一团闪光 + 一簇火星四散。

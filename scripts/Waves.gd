@@ -93,6 +93,9 @@ static func boss_name(wave: int, opts: Dictionary = {}) -> String:
 ##                 它**自己砸不开冰面**，要等碎冰者把湖凿开以后才走水下段。
 ##   "hellfire"    本图是炎龙洞穴 → 第 2 波起混入熔岩恶魔，每波最多 2 只。
 ##   "fireimp"     本图是炎龙洞穴 → 火苗小鬼从第 1 波就混编，每波最多 10 只（快、脆、量大）。
+##   "magmagolem"  本图是炎龙洞穴 → 岩石重甲的炎岩巨魔从第 3 波起出现，每波最多 3 只。
+##   "firebat"     本图是炎龙洞穴 → 会点火墙的飞行辅助「火翼蝠魔」从第 4 波起出现，
+##                 每波最多 2 只。它不沿路走，会直线飞向基地。
 ##   "big_boss"    第 10 波（以及无尽每 10 波）的压轴首领换成谁，默认 Enemy.Kind.BOSS。
 ##                 霜渊用 Enemy.Kind.SNOWKING（雪人王：丢雪球压塔攻速）。
 static func plan(wave: int, opts: Dictionary = {}) -> Array:
@@ -103,6 +106,8 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 	var frostling := bool(opts.get("frostling", false))
 	var hellfire := bool(opts.get("hellfire", false))
 	var fireimp := bool(opts.get("fireimp", false))
+	var golem := bool(opts.get("magmagolem", false))
+	var firebat := bool(opts.get("firebat", false))
 	var boss_kind := big_boss_kind(opts)
 	var mini_kind := mini_boss_kind(opts)
 
@@ -126,6 +131,15 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 		# 火苗小鬼是本图的常规杂兵：第 1 波就混进来，按波次递增，上限 10 只
 		for i in range(clampi(n + 1, 3, 10)):
 			list.append(Enemy.Kind.FIREIMP)
+	if golem and n >= 3:
+		# 炎岩巨魔：护甲 25% 的慢速石墙，数量必须压住；第 3 波 1 只，第 5 波起最多 3 只
+		for i in range(clampi(n - 2, 1, 3)):
+			list.append(Enemy.Kind.MAGMAGOLEM)
+	if firebat and n >= 4:
+		# 火翼蝠魔：会封掉一侧塔火的飞行辅助，多只会变成「两边的塔都被封」，
+		# 所以每波最多 2 只（第 4 波 1 只，第 5 波起 2 只）
+		for i in range(clampi(n - 3, 1, 2)):
+			list.append(Enemy.Kind.FIREBAT)
 	if n >= 3:
 		for i in range(n * 2):
 			list.append(Enemy.Kind.RUNNER)
