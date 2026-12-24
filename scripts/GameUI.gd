@@ -23,6 +23,19 @@ var btn_pause: Button
 var btn_quality: Button
 var pause_root: Control
 var shop_btns: Array = []
+var shop_name_lbls: Array = []
+var shop_cost_lbls: Array = []
+var shop_sel_frames: Array = []
+var _shop_viewports: Array[SubViewport] = []   # 商店卡片里的 3D 塔模型预览
+var wave_icon: Control            # 程序化播放徽章（不再是灰色 play.png）
+var wave_title: Label
+var wave_sub: Label
+var _bold_font: Font = null
+var _wave_style_gold: StyleBoxTexture
+var _wave_style_red: StyleBoxTexture
+var _wave_style_wood: StyleBoxTexture
+var _wave_style_locked: StyleBoxTexture
+var _wave_style_variants: Dictionary = {}   # 基础样式 -> 悬停 / 按下用的着色副本（缓存，避免每次刷新都重画）
 
 var _was_paused_before_mutation: bool = false
 
@@ -87,6 +100,19 @@ var btn_sell_tower: Button
 var _sel_tower = null                 # 信息面板当前对应的塔（按钮用）
 var _sel_key: String = ""             # 按钮状态签名，避免每帧重设 Button 文本
 
+# 屏幕最顶部的 boss 血条（熔心之主）：跟随场上的 lava_boss 组显示 / 隐藏
+var boss_bar_root: Panel
+var boss_bar_name: Label
+var boss_bar_status: Label
+var boss_bar_hp: Label
+var boss_bar_fill: ColorRect
+var _boss_bar_state: int = -1         # 0 普通 / 1 二阶段 / 2 眩晕，配色只在状态变化时重设
+
+const BOSS_BAR_WIDTH := 620.0
+const BOSS_BAR_HEIGHT := 78.0
+const BOSS_BAR_BAR_H := 18.0
+const BOSS_BAR_FILL_W := BOSS_BAR_WIDTH - 28.0   # 面板左右内边距 24 + 血条边框 4
+
 # 点击塔后浮在塔顶的「升级 / 出售」小面板
 var tower_popup: Panel
 var popup_title: Label
@@ -113,11 +139,32 @@ const HUD_HEIGHT := 186
 const HUD_BOTTOM := HUD_TOP + HUD_HEIGHT
 const SCREEN_MARGIN := 16
 
+const GOLD_PANEL_SIZE := Vector2(240, 72)
+const GOLD_ICON_SIZE := 48
+const GOLD_COLOR := Color(0.960784, 0.858824, 0.407843)  # #F5DB68，与金币图标主色一致
+
+const SHOP_PANEL_SIZE := Vector2(1320, 132)
+const SHOP_BTN_SIZE := Vector2(120, 96)
+const WAVE_BTN_SIZE := Vector2(272, 104)
+const SHOP_KINDS := [
+	Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.MINER, Tower.Kind.FROST,
+	Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON,
+]
+const SHOP_ART := {
+	Tower.Kind.ARROW: "res://textures/ui/tower_arrow.png",
+	Tower.Kind.CANNON: "res://textures/ui/tower_cannon.png",
+	Tower.Kind.MINER: "res://textures/ui/tower_miner.png",
+	Tower.Kind.FROST: "res://textures/ui/tower_frost.png",
+	Tower.Kind.TESLA: "res://textures/ui/tower_tesla.png",
+	Tower.Kind.FLAME: "res://textures/ui/tower_flame.png",
+	Tower.Kind.POISON: "res://textures/ui/tower_poison.png",
+}
+
 const HINT_GAP := 12                  # 提示面板与 HUD 面板的间距
 const HINT_WIDTH := 484
 const HINT_MAX_HEIGHT := 480        # 上限放宽：让内容真正决定高度，不再卡死在 330
 const HINT_MIN_HEIGHT := 150
-const HINT_BOTTOM_RESERVE := 130      # 底部给商店按钮预留的空间
+const HINT_BOTTOM_RESERVE := 160      # 底部给商店按钮预留的空间（商店加高后同步上移提示面板）
 
 const RIGHT_COL_TOP := 262            # 右上角按钮列起始 Y
 const RIGHT_COL_WIDTH := 134
@@ -126,6 +173,8 @@ const RIGHT_BTN_GAP := 8
 
 const CODEX_PREVIEW_SIZE := 76        # 图鉴里 3D 预览的像素尺寸
 const CODEX_PREVIEW_HEIGHT := 1.7     # 预览里模型归一化后的世界高度
+const SHOP_PREVIEW_SIZE := 128        # 商店卡片 3D 预览像素尺寸（超采样，缩到 96 显示更清晰）
+const SHOP_PREVIEW_HEIGHT := 2.0      # 塔模型归一化后的世界高度
 
 # 操作提示：一行一条，每条控制在 22 字以内（17px 字号 / 面板内宽约 452px ≈ 一行 26 字），
 # 这样 10 条 + 标题刚好放进 HINT_MAX_HEIGHT，不会自动换行把文字顶到面板外面。
@@ -158,6 +207,7 @@ func _build() -> void:
 		sf.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Arial"])
 		theme.default_font = sf
 	theme.default_font_size = 17
+	_bold_font = _new_system_font(700)
 
 	ui_root = Control.new()
 	ui_root.name = "UIRoot"
@@ -167,6 +217,8 @@ func _build() -> void:
 	add_child(ui_root)
 
 	_build_hud()
+	_build_boss_bar()
+	_build_gold_display()
 	_build_info()
 	_build_shop()
 	_build_tower_popup()
@@ -182,6 +234,27 @@ func _build() -> void:
 	_build_end()
 	_build_pause()
 	_build_map_switch()      # 放最后：切换器面板要盖在其他面板之上
+
+
+func _new_system_font(weight: int) -> Font:
+	if not ClassDB.class_exists("SystemFont"):
+		return null
+	var f = ClassDB.instantiate("SystemFont")
+	f.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Arial"])
+	f.font_weight = weight
+	return f
+
+
+## 用素材图做九宫格底板；margin 越大，四角保留得越多、中间拉伸越少。
+func _texture_box(path: String, margin: int, tint: Color = Color.WHITE) -> StyleBoxTexture:
+	var sb := StyleBoxTexture.new()
+	sb.texture = load(path)
+	sb.texture_margin_left = margin
+	sb.texture_margin_top = margin
+	sb.texture_margin_right = margin
+	sb.texture_margin_bottom = margin
+	sb.modulate_color = tint
+	return sb
 
 
 func _style_panel(p: Panel) -> void:
@@ -236,7 +309,6 @@ func _build_hud() -> void:
 
 	lbl_wave = Label.new(); vb.add_child(lbl_wave)
 	lbl_lives = Label.new(); vb.add_child(lbl_lives)
-	lbl_gold = Label.new(); vb.add_child(lbl_gold)
 	lbl_best = Label.new()
 	lbl_best.add_theme_color_override("font_color", Color(0.95, 0.80, 0.45))
 	vb.add_child(lbl_best)
@@ -245,8 +317,167 @@ func _build_hud() -> void:
 	lbl_buff.add_theme_color_override("font_color", Color(0.65, 0.90, 1.0))
 	vb.add_child(lbl_buff)
 
-	for l in [lbl_wave, lbl_lives, lbl_gold, lbl_best, lbl_buff]:
+	for l in [lbl_wave, lbl_lives, lbl_best, lbl_buff]:
 		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+## 屏幕最顶部的 boss 血条：居中贴顶，显示名字 / 状态读数 / 血量数值与血条。
+## 平时隐藏，场上有熔心之主（lava_boss 组）时由 _update_boss_bar() 显示并实时刷新。
+func _build_boss_bar() -> void:
+	boss_bar_root = Panel.new()
+	boss_bar_root.name = "BossBar"
+	boss_bar_root.anchor_left = 0.5
+	boss_bar_root.anchor_right = 0.5
+	boss_bar_root.anchor_top = 0.0
+	boss_bar_root.anchor_bottom = 0.0
+	boss_bar_root.offset_left = -BOSS_BAR_WIDTH * 0.5
+	boss_bar_root.offset_right = BOSS_BAR_WIDTH * 0.5
+	boss_bar_root.offset_top = 10
+	boss_bar_root.offset_bottom = 10 + BOSS_BAR_HEIGHT
+	boss_bar_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.07, 0.045, 0.045, 0.88)
+	sb.border_color = Color(0.95, 0.42, 0.16, 0.90)
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(8)
+	boss_bar_root.add_theme_stylebox_override("panel", sb)
+	boss_bar_root.visible = false
+	ui_root.add_child(boss_bar_root)
+
+	var vb := VBoxContainer.new()
+	_fill(vb, 12, 6, -12, -8)
+	vb.add_theme_constant_override("separation", 4)
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	boss_bar_root.add_child(vb)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 12)
+	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(head)
+
+	boss_bar_name = Label.new()
+	boss_bar_name.text = str(Enemy.DATA[Enemy.Kind.VOLCANO_BOSS]["name"])
+	boss_bar_name.add_theme_font_size_override("font_size", 20)
+	boss_bar_name.add_theme_color_override("font_color", Color(1.0, 0.66, 0.32))
+	boss_bar_name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_child(boss_bar_name)
+
+	boss_bar_status = Label.new()
+	boss_bar_status.add_theme_font_size_override("font_size", 16)
+	boss_bar_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	boss_bar_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	boss_bar_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_child(boss_bar_status)
+
+	boss_bar_hp = Label.new()
+	boss_bar_hp.add_theme_font_size_override("font_size", 16)
+	boss_bar_hp.add_theme_color_override("font_color", Color(0.95, 0.95, 0.95))
+	boss_bar_hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_child(boss_bar_hp)
+
+	var bg := Panel.new()
+	bg.custom_minimum_size = Vector2(0, BOSS_BAR_BAR_H)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color(0.02, 0.025, 0.035, 0.95)
+	bsb.border_color = Color(0.35, 0.30, 0.28, 0.90)
+	bsb.set_border_width_all(1)
+	bsb.set_corner_radius_all(4)
+	bg.add_theme_stylebox_override("panel", bsb)
+	vb.add_child(bg)
+
+	boss_bar_fill = ColorRect.new()
+	boss_bar_fill.color = Color(1.0, 0.52, 0.14)
+	boss_bar_fill.position = Vector2(2, 2)
+	boss_bar_fill.size = Vector2(BOSS_BAR_FILL_W, BOSS_BAR_BAR_H - 4.0)
+	boss_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.add_child(boss_bar_fill)
+
+	# 半血分界线：标出进入二阶段的血量阈值（和 EnemyData.SUMMON_HP_RATIO 一致）
+	var mid := ColorRect.new()
+	mid.color = Color(1.0, 0.92, 0.72, 0.70)
+	mid.position = Vector2(2.0 + BOSS_BAR_FILL_W * float(EnemyData.SUMMON_HP_RATIO) - 1.0, 2)
+	mid.size = Vector2(2, BOSS_BAR_BAR_H - 4.0)
+	mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.add_child(mid)
+
+
+## 每帧同步顶部 boss 血条：血量比例 / 数值、能量或眩晕读数、普通 / 二阶段 / 眩晕配色。
+## 没有熔心之主（或上帝模式面板挡住顶部区域）时隐藏。
+func _update_boss_bar() -> void:
+	if boss_bar_root == null:
+		return
+	var boss = null
+	for b in get_tree().get_nodes_in_group("lava_boss"):
+		if b != null and is_instance_valid(b):
+			boss = b
+			break
+	if boss == null or (god_root != null and god_root.visible):
+		if boss_bar_root.visible:
+			boss_bar_root.visible = false
+		return
+	if not boss_bar_root.visible:
+		boss_bar_root.visible = true
+		_boss_bar_state = -1
+	var ratio := clampf(float(boss.hp) / maxf(float(boss.max_hp), 1.0), 0.0, 1.0)
+	boss_bar_fill.size.x = maxf(BOSS_BAR_FILL_W * ratio, 0.0)
+	var txt := str(boss.lava_boss_status_text())
+	if boss_bar_status.text != txt:
+		boss_bar_status.text = txt
+	var stunned: bool = bool(boss.is_lava_boss_stunned())
+	var enraged: bool = bool(boss.is_lava_boss_enraged())
+	var state := 2 if stunned else (1 if enraged else 0)
+	if state != _boss_bar_state:
+		_boss_bar_state = state
+		var fill_col := Color(1.0, 0.52, 0.14)
+		var status_col := Color(1.0, 0.78, 0.45)
+		if stunned:
+			fill_col = Color(0.40, 0.82, 1.0)
+			status_col = Color(0.60, 0.92, 1.0)
+		elif enraged:
+			fill_col = Color(1.0, 0.24, 0.10)
+			status_col = Color(1.0, 0.45, 0.32)
+		boss_bar_fill.color = fill_col
+		boss_bar_status.add_theme_color_override("font_color", status_col)
+	var hp_txt := "%d / %d" % [int(ceil(float(boss.hp))), int(ceil(float(boss.max_hp)))]
+	if boss_bar_hp.text != hp_txt:
+		boss_bar_hp.text = hp_txt
+## 左下角金币显示：图标在左，数量在右；数量用图标主色并加粗放大。
+func _build_gold_display() -> void:
+	var p := Panel.new()
+	p.anchor_left = 0.0
+	p.anchor_top = 1.0
+	p.anchor_right = 0.0
+	p.anchor_bottom = 1.0
+	p.offset_left = SCREEN_MARGIN
+	p.offset_right = SCREEN_MARGIN + GOLD_PANEL_SIZE.x
+	p.offset_top = -SCREEN_MARGIN - GOLD_PANEL_SIZE.y
+	p.offset_bottom = -SCREEN_MARGIN
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_style_panel(p)
+	ui_root.add_child(p)
+
+	var hb := HBoxContainer.new()
+	_fill(hb, 12, 8, -12, -8)
+	hb.add_theme_constant_override("separation", 10)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(hb)
+
+	var icon := TextureRect.new()
+	icon.texture = load("res://textures/score_gold.png")
+	icon.custom_minimum_size = Vector2(GOLD_ICON_SIZE, GOLD_ICON_SIZE)
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(icon)
+
+	lbl_gold = Label.new()
+	lbl_gold.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl_gold.add_theme_color_override("font_color", GOLD_COLOR)
+	lbl_gold.add_theme_font_size_override("font_size", 36)
+	lbl_gold.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	if _bold_font != null:
+		lbl_gold.add_theme_font_override("font", _bold_font)
+	hb.add_child(lbl_gold)
 
 
 func _build_info() -> void:
@@ -345,31 +576,324 @@ func _build_shop() -> void:
 	p.anchor_right = 0.5
 	p.anchor_top = 1.0
 	p.anchor_bottom = 1.0
-	# 6 种塔 + 波次按钮（狙击塔 / 弹射塔下线后从 8 收窄到 6）
-	p.offset_left = -470
-	p.offset_top = -104
-	p.offset_right = 470
-	p.offset_bottom = -16
-	_style_panel(p)
+	p.offset_left = -SHOP_PANEL_SIZE.x * 0.5
+	p.offset_top = -SHOP_PANEL_SIZE.y - SCREEN_MARGIN
+	p.offset_right = SHOP_PANEL_SIZE.x * 0.5
+	p.offset_bottom = -SCREEN_MARGIN
+	p.add_theme_stylebox_override("panel", _texture_box(
+		"res://textures/ui/shop_bar.png", 32, Color(0.78, 0.78, 0.80)))
 	ui_root.add_child(p)
 
 	var hb := HBoxContainer.new()
-	_fill(hb, 16, 14, -16, -14)
-	hb.add_theme_constant_override("separation", 10)
+	_fill(hb, 18, 16, -18, -16)
+	hb.add_theme_constant_override("separation", 8)
 	p.add_child(hb)
 
-	for k in [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]:
+	var slot_normal := _texture_box("res://textures/ui/slot.png", 18)
+	var slot_hover := _texture_box("res://textures/ui/slot.png", 18, Color(1.08, 1.08, 1.08))
+	var slot_pressed := _texture_box("res://textures/ui/slot.png", 18, Color(0.82, 0.82, 0.86))
+	var slot_disabled := _texture_box("res://textures/ui/slot.png", 18, Color(0.48, 0.48, 0.52))
+	var sel_style := StyleBoxFlat.new()
+	sel_style.bg_color = Color(0, 0, 0, 0)
+	sel_style.border_color = GOLD_COLOR
+	sel_style.set_border_width_all(3)
+	sel_style.set_corner_radius_all(7)
+
+	for k in SHOP_KINDS:
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(96, 60)
+		b.text = ""
+		b.custom_minimum_size = SHOP_BTN_SIZE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		b.clip_contents = true
+		b.add_theme_stylebox_override("normal", slot_normal)
+		b.add_theme_stylebox_override("hover", slot_hover)
+		b.add_theme_stylebox_override("pressed", slot_pressed)
+		b.add_theme_stylebox_override("disabled", slot_disabled)
+		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 		b.pressed.connect(_on_shop_pressed.bind(k))
 		hb.add_child(b)
 		shop_btns.append(b)
 
+		_shop_art(b, k)
+
+		# 立绘很花，名称/价格各压一条半透明暗带，保证小字号也能读清
+		var top_band := ColorRect.new()
+		top_band.color = Color(0.02, 0.03, 0.05, 0.70)
+		top_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		top_band.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		top_band.offset_left = 5
+		top_band.offset_top = 5
+		top_band.offset_right = -5
+		top_band.offset_bottom = 32
+		b.add_child(top_band)
+
+		var bottom_band := ColorRect.new()
+		bottom_band.color = Color(0.02, 0.03, 0.05, 0.70)
+		bottom_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bottom_band.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+		bottom_band.offset_left = 5
+		bottom_band.offset_top = -31
+		bottom_band.offset_right = -5
+		bottom_band.offset_bottom = -5
+		b.add_child(bottom_band)
+
+		var name_lbl := Label.new()
+		name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		name_lbl.add_theme_font_size_override("font_size", 16)
+		name_lbl.add_theme_color_override("font_color", Color(1.0, 0.98, 0.92))
+		name_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+		name_lbl.add_theme_constant_override("outline_size", 4)
+		if _bold_font != null:
+			name_lbl.add_theme_font_override("font", _bold_font)
+		name_lbl.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		name_lbl.offset_top = 6
+		name_lbl.offset_bottom = 30
+		name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(name_lbl)
+		shop_name_lbls.append(name_lbl)
+
+		var cost_lbl := Label.new()
+		cost_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cost_lbl.add_theme_font_size_override("font_size", 15)
+		cost_lbl.add_theme_color_override("font_color", GOLD_COLOR)
+		cost_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+		cost_lbl.add_theme_constant_override("outline_size", 3)
+		if _bold_font != null:
+			cost_lbl.add_theme_font_override("font", _bold_font)
+		cost_lbl.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+		cost_lbl.offset_top = -28
+		cost_lbl.offset_bottom = -5
+		cost_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(cost_lbl)
+		shop_cost_lbls.append(cost_lbl)
+
+		var sel := Panel.new()
+		sel.set_anchors_preset(Control.PRESET_FULL_RECT)
+		sel.offset_left = 2
+		sel.offset_top = 2
+		sel.offset_right = -2
+		sel.offset_bottom = -2
+		sel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sel.add_theme_stylebox_override("panel", sel_style)
+		sel.visible = false
+		b.add_child(sel)
+		shop_sel_frames.append(sel)
+
 	btn_wave = Button.new()
-	# 比普通商店按钮宽一点：首领波时第一行要放得下「⚠ 首领波 · 大首领」
-	btn_wave.custom_minimum_size = Vector2(200, 60)
+	btn_wave.text = ""
+	btn_wave.custom_minimum_size = WAVE_BTN_SIZE
+	btn_wave.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_wave.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	btn_wave.size_flags_stretch_ratio = 1.9
+	btn_wave.clip_contents = true
+	btn_wave.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	btn_wave.pressed.connect(_on_start_wave)
 	hb.add_child(btn_wave)
+
+	_wave_style_gold = _texture_box("res://textures/ui/btn_gold.png", 22)
+	_wave_style_red = _texture_box("res://textures/ui/btn_red.png", 22)
+	_wave_style_wood = _texture_box("res://textures/ui/btn_wood.png", 22, Color(0.80, 0.80, 0.84))
+	_wave_style_locked = _texture_box("res://textures/ui/slot.png", 18, Color(0.55, 0.55, 0.60))
+	_set_wave_style(_wave_style_gold)
+	btn_wave.add_theme_stylebox_override("disabled", _wave_style_locked)
+
+	var wave_row := HBoxContainer.new()
+	_fill(wave_row, 18, 10, -18, -10)
+	wave_row.add_theme_constant_override("separation", 12)
+	wave_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	btn_wave.add_child(wave_row)
+
+	_build_wave_badge(wave_row)
+
+	var wave_col := VBoxContainer.new()
+	wave_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wave_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	wave_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	wave_col.add_theme_constant_override("separation", 2)
+	wave_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wave_row.add_child(wave_col)
+
+	wave_title = Label.new()
+	wave_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	wave_title.add_theme_font_size_override("font_size", 18)
+	wave_title.add_theme_color_override("font_color", Color(1.0, 0.98, 0.92))
+	wave_title.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+	wave_title.add_theme_constant_override("outline_size", 4)
+	if _bold_font != null:
+		wave_title.add_theme_font_override("font", _bold_font)
+	wave_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wave_col.add_child(wave_title)
+
+	wave_sub = Label.new()
+	wave_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	wave_sub.add_theme_font_size_override("font_size", 14)
+	wave_sub.add_theme_color_override("font_color", GOLD_COLOR)
+	wave_sub.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.96))
+	wave_sub.add_theme_constant_override("outline_size", 3)
+	wave_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wave_col.add_child(wave_sub)
+
+	# 按钮上下各一条高光 / 暗边，金色底图立刻有厚度；流光只走一层低透明度渐变
+	var top_line := ColorRect.new()
+	top_line.color = Color(1.0, 0.98, 0.86, 0.32)
+	top_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_line.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top_line.offset_top = 3
+	top_line.offset_bottom = 5
+	btn_wave.add_child(top_line)
+	var bottom_line := ColorRect.new()
+	bottom_line.color = Color(0.22, 0.10, 0.02, 0.30)
+	bottom_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bottom_line.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	bottom_line.offset_top = -5
+	bottom_line.offset_bottom = -3
+	btn_wave.add_child(bottom_line)
+
+	var grad := Gradient.new()
+	grad.add_point(0.0, Color(1, 1, 1, 0))
+	grad.add_point(0.5, Color(1, 1, 1, 0.20))
+	grad.add_point(1.0, Color(1, 1, 1, 0))
+	var gtex := GradientTexture2D.new()
+	gtex.gradient = grad
+	gtex.width = 96
+	gtex.height = 8
+	gtex.fill_from = Vector2(0, 0)
+	gtex.fill_to = Vector2(1, 0)
+	var shine := TextureRect.new()
+	shine.texture = gtex
+	shine.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shine.stretch_mode = TextureRect.STRETCH_SCALE
+	shine.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shine.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	shine.offset_left = -120
+	shine.offset_right = -24
+	shine.offset_top = 4
+	shine.offset_bottom = 12
+	btn_wave.add_child(shine)
+	var st := shine.create_tween().set_loops()
+	st.tween_property(shine, "offset_left", 262.0, 2.4).set_trans(Tween.TRANS_LINEAR)
+	st.parallel().tween_property(shine, "offset_right", 358.0, 2.4).set_trans(Tween.TRANS_LINEAR)
+
+
+## 商店卡片的「立绘」换成场上真实塔模型的实时 3D 预览。
+## 和图鉴预览同一套路：独立 SubViewport + UPDATE_ONCE，模型按包围盒归一化并居中贴地。
+## GLB 缺失时退回原来的插画贴图，不让商店出现空卡片。
+func _shop_art(btn: Button, k: int) -> void:
+	var suffix := _shop_suffix(k)
+	var model := ModelLib.instance_path("res://models/towers/tower_%s_l2.glb" % suffix)
+	if model == null:
+		var art := TextureRect.new()
+		art.texture = load(str(SHOP_ART[k]))
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		art.set_anchors_preset(Control.PRESET_FULL_RECT)
+		art.offset_left = 5
+		art.offset_top = 5
+		art.offset_right = -5
+		art.offset_bottom = -5
+		btn.add_child(art)
+		return
+
+	# 卡牌底纹偏亮，先压一层暗底，低模的亮面才不会糊在木框里
+	var shade := ColorRect.new()
+	shade.color = Color(0.04, 0.06, 0.09, 0.42)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.offset_left = 5
+	shade.offset_top = 5
+	shade.offset_right = -5
+	shade.offset_bottom = -5
+	btn.add_child(shade)
+
+	var vpc := SubViewportContainer.new()
+	vpc.stretch = true
+	vpc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vpc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vpc.offset_left = 5
+	vpc.offset_top = 5
+	vpc.offset_right = -5
+	vpc.offset_bottom = -5
+	btn.add_child(vpc)
+
+	var vp := SubViewport.new()
+	vp.size = Vector2i(SHOP_PREVIEW_SIZE, SHOP_PREVIEW_SIZE)
+	vp.transparent_bg = true
+	vp.own_world_3d = true          # 独立世界，不然会拍到主战场
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	vpc.add_child(vp)
+
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.62, 0.70, 0.85)
+	env.ambient_light_energy = 0.85
+	we.environment = env
+	vp.add_child(we)
+
+	var key := DirectionalLight3D.new()
+	key.rotation_degrees = Vector3(-42, 38, 0)
+	key.light_energy = 1.35
+	vp.add_child(key)
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-18, -135, 0)
+	fill.light_energy = 0.55
+	vp.add_child(fill)
+
+	var box := ModelLib.aabb_of(model)
+	var s := SHOP_PREVIEW_HEIGHT / maxf(box.size.y, 0.001)
+	var c := box.get_center()
+	model.scale = Vector3(s, s, s)
+	model.position = Vector3(-c.x * s, -box.position.y * s, -c.z * s)
+	model.rotation_degrees.y = 28.0
+	vp.add_child(model)
+
+	var cam := Camera3D.new()
+	cam.fov = 34.0
+	cam.position = Vector3(0.0, 1.25, 3.5)
+	cam.look_at_from_position(cam.position, Vector3(0.0, SHOP_PREVIEW_HEIGHT * 0.5, 0.0), Vector3.UP)
+	vp.add_child(cam)
+	_shop_viewports.append(vp)
+
+
+## 塔类型 → 模型文件名后缀，与 Tower.kind_suffix() 保持一致
+func _shop_suffix(k: int) -> String:
+	match k:
+		Tower.Kind.CANNON:
+			return "cannon"
+		Tower.Kind.MINER:
+			return "miner"
+		Tower.Kind.FROST:
+			return "frost"
+		Tower.Kind.TESLA:
+			return "tesla"
+		Tower.Kind.FLAME:
+			return "flame"
+		Tower.Kind.POISON:
+			return "poison"
+		_:
+			return "arrow"
+
+
+## 以中心为锚点摆放一个控件（播放徽章的圆环 / 星星都用它）
+func _center_control(node: Control, w: float, h: float, dx: float = 0.0, dy: float = 0.0) -> void:
+	node.set_anchors_preset(Control.PRESET_CENTER)
+	node.offset_left = -w * 0.5 + dx
+	node.offset_top = -h * 0.5 + dy
+	node.offset_right = w * 0.5 + dx
+	node.offset_bottom = h * 0.5 + dy
+
+
+func _round_style(bg: Color, border: Color, border_w: int, radius: int) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.draw_center = true
+	return sb
 
 
 ## 点击塔时浮在塔顶的小面板：升级 / 出售，两个按钮直接操作当前选中的塔
@@ -751,7 +1275,8 @@ func _fit_god_panel() -> void:
 
 func _god_is_boss(k: int) -> bool:
 	return k == Enemy.Kind.BOSS or k == Enemy.Kind.MINI_BOSS \
-		or k == Enemy.Kind.SNOWKING or k == Enemy.Kind.PINELORD
+		or k == Enemy.Kind.SNOWKING or k == Enemy.Kind.PINELORD \
+		or k == Enemy.Kind.VOLCANO_BOSS
 
 
 ## 一行档位按钮（数量 / 血量）：每个按钮对应一个固定值，选中的高亮。
@@ -1048,7 +1573,8 @@ func _build_codex() -> void:
 		Enemy.Kind.GRUNT, Enemy.Kind.RUNNER, Enemy.Kind.TANK,
 		Enemy.Kind.SHIELD, Enemy.Kind.HEALER, Enemy.Kind.SPLITTER, Enemy.Kind.CLOAK,
 		Enemy.Kind.FROSTLING, Enemy.Kind.ICEBREAKER, Enemy.Kind.FROSTWEAVER,
-		Enemy.Kind.MINI_BOSS, Enemy.Kind.PINELORD, Enemy.Kind.SNOWKING, Enemy.Kind.BOSS,
+		Enemy.Kind.FIREIMP, Enemy.Kind.MAGMAGOLEM, Enemy.Kind.HELLDEMON, Enemy.Kind.FIREBAT,
+		Enemy.Kind.MINI_BOSS, Enemy.Kind.PINELORD, Enemy.Kind.SNOWKING, Enemy.Kind.VOLCANO_BOSS, Enemy.Kind.BOSS,
 	]
 	_codex_viewports.clear()
 	for k in kinds:
@@ -1067,6 +1593,16 @@ func _codex_preview(k: int, d: Dictionary) -> Control:
 			model = FrostlingModel.build(1.0)
 		elif k == Enemy.Kind.PINELORD:
 			model = PineBossModel.build(1.0)
+		elif k == Enemy.Kind.HELLDEMON:
+			model = HellDemonModel.build(1.0)
+		elif k == Enemy.Kind.FIREIMP:
+			model = FireImpModel.build(1.0)
+		elif k == Enemy.Kind.MAGMAGOLEM:
+			model = MagmaGolemModel.build(1.0)
+		elif k == Enemy.Kind.FIREBAT:
+			model = FireBatModel.build(1.0)
+		elif k == Enemy.Kind.VOLCANO_BOSS:
+			model = LavaBossModel.build(1.0)
 	if model == null:
 		var tex := TextureLib.get_texture("enemy_%s" % _codex_suffix(k))
 		if tex != null:
@@ -1085,9 +1621,11 @@ func _codex_preview(k: int, d: Dictionary) -> Control:
 		swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		return swatch
 
-	# 归一化：按包围盒缩放到固定世界高度，水平居中、底部贴 y=0
+	# 归一化：按包围盒缩放到固定世界高度，水平居中、底部贴 y=0。
+	# 熔心之主的双手撑在两侧岸上，模型比高更宽 —— 改按最长边归一，否则双手会被裁掉。
 	var box := ModelLib.aabb_of(model)
-	var s: float = CODEX_PREVIEW_HEIGHT / maxf(box.size.y, 0.001)
+	var span: float = maxf(box.size.y, box.size.x) if k == Enemy.Kind.VOLCANO_BOSS else box.size.y
+	var s: float = CODEX_PREVIEW_HEIGHT / maxf(span, 0.001)
 	var c := box.get_center()
 	model.scale = Vector3(s, s, s)
 	model.position = Vector3(-c.x * s, -box.position.y * s, -c.z * s)
@@ -1170,6 +1708,16 @@ func _codex_suffix(k: int) -> String:
 			return "snowking"
 		Enemy.Kind.PINELORD:
 			return "pinelord"
+		Enemy.Kind.HELLDEMON:
+			return "helldemon"
+		Enemy.Kind.FIREIMP:
+			return "fireimp"
+		Enemy.Kind.MAGMAGOLEM:
+			return "magmagolem"
+		Enemy.Kind.FIREBAT:
+			return "firebat"
+		Enemy.Kind.VOLCANO_BOSS:
+			return "volcanoboss"
 		_:
 			return "grunt"
 
@@ -1584,7 +2132,7 @@ func refresh() -> void:
 	# 水晶无敌时给个常驻标记：面板关掉以后也要一眼看出现在扣不扣血
 	lbl_lives.text = "生命  %d%s" % [
 		GameState.lives, "  ∞ 无敌" if GameState.crystal_invincible else ""]
-	lbl_gold.text = "金币  %d" % GameState.gold
+	lbl_gold.text = "%d" % GameState.gold
 	lbl_best.text = "最高  %d 波" % GameState.best_wave
 
 	var parts: Array[String] = []
@@ -1595,7 +2143,6 @@ func refresh() -> void:
 	if b["slow"] > 1.001: parts.append("减速×%.2f" % b["slow"])
 	if b["splash"] > 1.001: parts.append("溅射×%.2f" % b["splash"])
 	if b["crit"] > 0.001: parts.append("暴击%d%%" % int(b["crit"] * 100.0))
-	if b["gold_wave"] > 0: parts.append("波次金币+%d" % int(b["gold_wave"]))
 	if b["interest"] > 0.001: parts.append("利息%d%%" % int(b["interest"] * 100.0))
 	# 塔专属遗物（箭术精通 / 重炮强化 / 雷电增幅 / 淬毒工坊）：只改某一类塔的伤害。
 	# 这一行必须显示 —— 否则拿完卡，状态栏还是「暂无强化」，玩家会以为卡没生效。
@@ -1619,21 +2166,27 @@ func refresh() -> void:
 	if float(b.get("refund", 0.5)) > 0.501: parts.append("回收%d%%" % int(float(b["refund"]) * 100.0))
 	lbl_buff.text = " ".join(parts) if parts.size() > 0 else "暂无强化"
 
-	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]
 	var picked: int = int(main.get("build_kind")) if main != null else -1
-	for i in range(shop_btns.size()):
-		var k: int = kinds[i]
+	for i in range(SHOP_KINDS.size()):
+		var k: int = SHOP_KINDS[i]
 		var d: Dictionary = Tower.DATA[k]
 		var sb: Button = shop_btns[i]
+		var name_lbl: Label = shop_name_lbls[i]
+		var cost_lbl: Label = shop_cost_lbls[i]
+		var sel: Panel = shop_sel_frames[i]
+		sel.visible = false
 		if Tower.is_unlocked(k):
 			sb.disabled = false
-			sb.text = "%s\n%d金" % [d["name"], d["cost"]]
+			name_lbl.text = str(d["name"])
+			cost_lbl.text = "%d 金" % int(d["cost"])
 			sb.tooltip_text = "%s：%s" % [d["name"], d["desc"]]
-			sb.modulate = Color(0.60, 1.0, 0.70) if k == picked else Color(1, 1, 1)
+			sb.modulate = Color(1, 1, 1)
+			sel.visible = (k == picked)
 		else:
 			# 未解锁：灰掉并写明解锁波次，玩家能提前规划金币
 			sb.disabled = true
-			sb.text = "未解锁\n第 %d 波" % Tower.unlock_wave(k)
+			name_lbl.text = "未解锁"
+			cost_lbl.text = "第 %d 波" % Tower.unlock_wave(k)
 			sb.tooltip_text = "%s 将在第 %d 波解锁" % [d["name"], Tower.unlock_wave(k)]
 			sb.modulate = Color(0.55, 0.55, 0.55)
 
@@ -1647,22 +2200,125 @@ func refresh() -> void:
 			set_selected_tower(null)
 
 
+## 开始键左侧的播放徽章：呼吸金晕 + 深蓝圆徽 + 金属内圈 + 金色三角，
+## 替代原来灰扑扑的 play.png；禁用时整枚徽章会跟着按钮一起变暗。
+func _build_wave_badge(parent: Control) -> void:
+	var badge := Control.new()
+	badge.custom_minimum_size = Vector2(70, 70)
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(badge)
+	wave_icon = badge
+
+	var halo := Panel.new()
+	halo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_center_control(halo, 72, 72)
+	halo.add_theme_stylebox_override("panel", _round_style(
+		Color(1.0, 0.78, 0.26, 0.26), Color(1.0, 0.86, 0.45, 0.55), 2, 36))
+	badge.add_child(halo)
+	var pulse := halo.create_tween().set_loops()
+	pulse.tween_property(halo, "modulate:a", 0.95, 1.1).from(0.25).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	pulse.tween_property(halo, "modulate:a", 0.25, 1.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+	var disc := Panel.new()
+	disc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_center_control(disc, 58, 58)
+	var disc_style := _round_style(Color(0.07, 0.09, 0.15, 0.98), Color(1.0, 0.82, 0.36), 3, 29)
+	disc_style.shadow_color = Color(0, 0, 0, 0.55)
+	disc_style.shadow_size = 6
+	disc_style.shadow_offset = Vector2(0, 3)
+	disc.add_theme_stylebox_override("panel", disc_style)
+	badge.add_child(disc)
+
+	var inner := Panel.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_center_control(inner, 44, 44)
+	inner.add_theme_stylebox_override("panel", _round_style(
+		Color(0.15, 0.18, 0.26), Color(0.58, 0.48, 0.22, 0.85), 1, 22))
+	badge.add_child(inner)
+
+	var glyph := Label.new()
+	glyph.text = "▶"
+	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	glyph.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	glyph.add_theme_font_size_override("font_size", 27)
+	glyph.add_theme_color_override("font_color", Color(1.0, 0.88, 0.48))
+	glyph.add_theme_color_override("font_outline_color", Color(0.08, 0.07, 0.04, 0.95))
+	glyph.add_theme_constant_override("outline_size", 3)
+	if _bold_font != null:
+		glyph.add_theme_font_override("font", _bold_font)
+	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_center_control(glyph, 44, 44, 2, -1)
+	badge.add_child(glyph)
+
+	for spec in [[22, -22, "✦", 15], [-23, 21, "✧", 11]]:
+		var star := Label.new()
+		star.text = str(spec[2])
+		star.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		star.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		star.add_theme_font_size_override("font_size", int(spec[3]))
+		star.add_theme_color_override("font_color", Color(1.0, 0.92, 0.62, 0.9))
+		star.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_center_control(star, 20, 20, float(spec[0]), float(spec[1]))
+		badge.add_child(star)
+
+
+## StyleBoxTexture 没有 modulate，悬停 / 按下只能靠预着色的贴图副本。
+func _tinted_style(base: StyleBoxTexture, tint: Color) -> StyleBoxTexture:
+	var copy := base.duplicate() as StyleBoxTexture
+	if base.texture != null:
+		var img := base.texture.get_image().duplicate()
+		if img.is_compressed():
+			img.decompress()
+		img.convert(Image.FORMAT_RGBA8)
+		for y in range(img.get_height()):
+			for x in range(img.get_width()):
+				var c: Color = img.get_pixel(x, y)
+				img.set_pixel(x, y, Color(
+					minf(c.r * tint.r, 1.0), minf(c.g * tint.g, 1.0),
+					minf(c.b * tint.b, 1.0), c.a * tint.a))
+		copy.texture = ImageTexture.create_from_image(img)
+	return copy
+
+
+func _set_wave_style(style: StyleBoxTexture) -> void:
+	if not _wave_style_variants.has(style):
+		_wave_style_variants[style] = {
+			"hover": _tinted_style(style, Color(1.12, 1.12, 1.12)),
+			"pressed": _tinted_style(style, Color(0.82, 0.82, 0.82)),
+		}
+	var v: Dictionary = _wave_style_variants[style]
+	btn_wave.add_theme_stylebox_override("normal", style)
+	btn_wave.add_theme_stylebox_override("hover", v["hover"])
+	btn_wave.add_theme_stylebox_override("pressed", v["pressed"])
+
+
 func _refresh_wave_button() -> void:
 	if btn_wave == null or main == null:
 		return
-	# 每次重刷先恢复默认样式，首领波再单独覆盖成红色
-	btn_wave.remove_theme_color_override("font_color")
+	# 每次重刷先恢复默认状态，首领波 / 忙碌 / 通关再单独覆盖
 	btn_wave.modulate = Color(1.0, 1.0, 1.0)
+	wave_icon.modulate = Color(1.0, 1.0, 1.0)
+	wave_title.remove_theme_color_override("font_color")
+	wave_sub.add_theme_color_override("font_color", GOLD_COLOR)
+	_set_wave_style(_wave_style_gold)
+	btn_wave.add_theme_stylebox_override("disabled", _wave_style_locked)
 
 	if GameState.wave >= Waves.TOTAL and not bool(main.get("endless")):
-		btn_wave.text = "已通关"
+		wave_title.text = "已通关"
+		wave_title.add_theme_color_override("font_color", Color(0.62, 0.64, 0.68))
+		wave_sub.text = ""
+		wave_icon.modulate = Color(0.55, 0.55, 0.55)
 		btn_wave.disabled = true
 		btn_wave.tooltip_text = ""
 		return
 	var busy: bool = bool(main.get("wave_active"))
 	btn_wave.disabled = busy
 	if busy:
-		btn_wave.text = "战斗进行中…"
+		btn_wave.add_theme_stylebox_override("disabled", _wave_style_wood)
+		wave_title.text = "战斗进行中…"
+		wave_title.add_theme_color_override("font_color", Color(0.72, 0.74, 0.78))
+		wave_sub.text = ""
+		wave_icon.modulate = Color(0.55, 0.55, 0.55)
 		btn_wave.tooltip_text = ""
 		return
 
@@ -1676,11 +2332,14 @@ func _refresh_wave_button() -> void:
 	btn_wave.tooltip_text = "下一波：" + full
 	if boss != "":
 		# 首领波：按钮本身直接预警，玩家在开战前就能调整阵型
-		btn_wave.text = "⚠ 首领波 · %s\n开始第 %d 波" % [boss, next]
-		btn_wave.add_theme_color_override("font_color", Color(1.0, 0.40, 0.40))
-		btn_wave.modulate = Color(1.0, 0.88, 0.88)
+		_set_wave_style(_wave_style_red)
+		wave_title.text = "⚠ 首领波 · %s" % boss
+		wave_sub.text = "开始第 %d 波" % next
+		wave_title.add_theme_color_override("font_color", Color(1.0, 0.94, 0.90))
+		wave_sub.add_theme_color_override("font_color", Color(1.0, 0.82, 0.62))
 	else:
-		btn_wave.text = "开始第 %d 波\n%s" % [next, _preview_short(full)]
+		wave_title.text = "开始第 %d 波" % next
+		wave_sub.text = _preview_short(full)
 
 
 ## 波次预告缓存：refresh() 每次金币变化都会调用，不能每次都重建数组再洗牌
@@ -1747,6 +2406,7 @@ func set_wave_busy(busy: bool) -> void:
 
 func _process(_delta: float) -> void:
 	_update_tower_popup()
+	_update_boss_bar()
 
 
 ## 点击某座塔时调用：面板锚在塔顶上方，跟着相机移动实时刷新位置
@@ -2124,13 +2784,13 @@ func update_speed(s: float) -> void:
 
 
 func update_shop_highlight(build_kind: int) -> void:
-	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST, Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON]
-	for i in range(shop_btns.size()):
-		var k: int = kinds[i]
+	for i in range(SHOP_KINDS.size()):
+		var k: int = SHOP_KINDS[i]
 		var b: Button = shop_btns[i]
+		var sel: Panel = shop_sel_frames[i]
 		if not Tower.is_unlocked(k):
 			b.modulate = Color(0.55, 0.55, 0.55)
-		elif k == build_kind:
-			b.modulate = Color(0.60, 1.0, 0.70)
+			sel.visible = false
 		else:
 			b.modulate = Color(1, 1, 1)
+			sel.visible = (k == build_kind)

@@ -4,7 +4,7 @@ class_name Tower
 ## 升级只走金币路线（不提供塔对塔的合成）。
 ## 狙击塔 / 弹射塔已下线（见 TowerData.Kind 的说明），枚举顺序要与 TowerData 保持一致。
 
-enum Kind { ARROW, CANNON, FROST, TESLA, FLAME, POISON }
+enum Kind { ARROW, CANNON, FROST, TESLA, FLAME, POISON, MINER }
 
 enum Priority { FRONT, STRONG, WEAK, CLOSE }
 const PRIORITY_NAMES := ["最前", "最血多", "最血少", "最近"]
@@ -38,6 +38,8 @@ const MUZZLE_RATIO := {
 	Kind.FLAME: 0.90,
 	# 毒瓶塔的出手点是坩埚口（比塔身矮一截），瓶子从这里抛出去才对得上
 	Kind.POISON: 0.62,
+	# 矿工塔的「出手点」是矿洞口：矿石从矿道里被扔出来，压在塔身一半以下
+	Kind.MINER: 0.42,
 }
 
 ## 火龙探在塔顶前方多远（占塔高比例）：火柱得从龙嘴出来，
@@ -200,6 +202,14 @@ var slow: float = 0.0
 var chain: int = 0
 var dot: float = 0.0
 
+## 经济塔（矿工塔）：每次采矿的金币 / 每次击杀的额外赏金（见 _recalc），
+## earned_total 是这座塔累计挖出 + 赏金的总收入 —— 面板上给玩家看回本进度。
+var mine_gold: int = 0
+var bounty_gold: int = 0
+var earned_total: int = 0
+var _mine_timer: float = 0.0
+var _winch_spin: float = 0.0     # 绞盘持续转动的累计角度（纯装饰）
+
 var priority: int = Priority.FRONT
 
 var mutation: String = ""     # 变异 id；空串表示还没变异
@@ -332,12 +342,25 @@ func _process(delta: float) -> void:
 	_update_aim(delta)
 	# 雷暴的乌云有自己的落雷节拍，和开火冷却无关：这座塔这一帧没开火，云也要继续劈
 	_update_storm(delta)
+	# 经济塔的采矿：和火墙 / 压制无关 —— 墙挡的是视线，矿脉还在脚下
+	_update_mine(delta)
+
+	# 火墙（火翼蝠魔点的）：被挡在这一侧的塔整座哑火 —— 正在进行的射线 / 火柱 / 电场
+	# 全都要立刻断掉，否则墙已经立起来了火还在墙上烧，看起来像没生效。
+	if _blocked_by_fire_wall():
+		_stop_attacks_for_wall()
+		return
 
 	# 箭塔/冰塔轻微旋转，增加画面活力（外部模型是完整建筑，转起来会露馅，所以不转；
 	# 会瞄准的塔也不转 —— 它们靠 Turret 节点转向目标）
 	if not _custom_body and not can_aim() and _body_root != null:
 		_spin += delta * (0.5 + 0.1 * level)
 		_body_root.rotation.y = _spin
+
+	# 矿工塔的绞盘：外部模型自带 Turret（绞盘轮），让它慢慢转，塔才像「在干活」
+	if kind == Kind.MINER and _turret != null:
+		_winch_spin += delta * 1.3
+		_turret.rotation.x = _winch_spin
 
 	# 光环型（霜环）：完全没有攻击方式，只负责在射程内铺雾 + 减速
 	if is_aura():
@@ -491,7 +514,11 @@ func _start_flame_spray(tgt) -> void:
 	_fj_hdir = flat / hdist
 	_fj_dir = d.normalized() if d.length_squared() > 0.0001 else _fj_hdir
 	# 长度锁死：到目标的水平距离，最短 1.5 格，最长不超过射程
-	_fj_len = clampf(hdist, FLAME_MIN_LEN, range_v)
+	# 例外：眩晕显形的熔心之主无视射程，火柱直接拉满到它身上
+	var fj_max := range_v
+	if tgt.has_method("is_global_target") and tgt.is_global_target():
+		fj_max = maxf(hdist, FLAME_MIN_LEN)
+	_fj_len = clampf(hdist, FLAME_MIN_LEN, fj_max)
 
 	# 火舌的粗细直接跟着命中半径走：变异「火墙」连喷出去的火本身都要肉眼可见地变粗
 	# （不只是地上的火烧地变宽），否则会出现「地面宽了、火柱还是原来那根」的割裂感
@@ -1011,6 +1038,11 @@ func _recalc() -> void:
 		dot *= (1.0 + TowerData.LV_DMG_GROWTH * lv) * (1.0 + kind_bonus)
 	crit_bonus = 0.0
 
+	# 经济塔的收入同样跟着等级长（但成长率单独写，见 TowerData.MINER_*）。
+	# 其它塔的 mine/bounty 是 0，这里算出来就是 0，不会影响它们。
+	mine_gold = int(round(float(d.get("mine", 0.0)) * (1.0 + TowerData.MINER_LV_GROWTH * lv)))
+	bounty_gold = int(round(float(d.get("bounty", 0.0)) * (1.0 + TowerData.MINER_BOUNTY_GROWTH * lv)))
+
 	# 变异：在基础数值结算完之后再乘/加一层，保证卡牌 buff 和变异能叠加
 	var suffix := ""
 	if mutation != "":
@@ -1031,6 +1063,9 @@ func _recalc() -> void:
 			chain = maxi(0, chain + int(mods.get("chain_add", 0)))
 			dot *= float(mods.get("dot_mul", 1.0))
 			crit_bonus = float(mods.get("crit_add", 0.0))
+			# 经济塔的两条变异线：直接把收入乘上去（对其它塔没有意义，值为 1.0）
+			mine_gold = int(round(float(mine_gold) * float(mods.get("mine_mul", 1.0))))
+			bounty_gold = int(round(float(bounty_gold) * float(mods.get("bounty_mul", 1.0))))
 			suffix = "·" + str(m.get("name", ""))
 	name = "%s%s_L%d" % [d["name"], suffix, level]
 
@@ -1084,7 +1119,93 @@ func apply_mutation(id: String) -> void:
 	mutation = id
 	recalc_and_rebuild()
 
+# ---------------------------------------------------------------- 经济塔（矿工塔）
+
+## 采矿节拍：每 TowerData.MINER_TICK 秒结算一次，和开火冷却完全无关 ——
+## 输出再低、被火墙挡住、被首领压制，矿照样在挖（经济塔的收入不该被战斗状态打断）。
+## 但只在**开波期间**结算：波间休整是玩家自己控制时长的，不设这道闸就能靠挂机刷钱。
+func _update_mine(delta: float) -> void:
+	if kind != Kind.MINER:
+		return
+	if not GameState.wave_active:
+		return
+	_mine_timer += delta
+	var tick := float(TowerData.MINER_TICK)
+	if _mine_timer < tick:
+		return
+	# 用减法保留溢出，掉帧时也不会把整跳金币吞掉
+	_mine_timer -= tick
+	if mine_gold <= 0:
+		return
+	GameState.add_gold(mine_gold)
+	earned_total += mine_gold
+	_mine_fx()
+
+
+## 采矿到账的表现：矿石从矿洞口（塔身前下方）冒一下金光 + 飘「+N 金」。
+## 不能飘在塔顶 —— 塔顶是绞盘，金币从那儿出来看着像天上掉的。
+func _mine_fx() -> void:
+	var parent := get_parent()
+	if parent == null:
+		return
+	var pos := global_position + Vector3(0.0, 0.85, 0.5)
+	Fx.flash(parent, pos, Color(1.0, 0.82, 0.32), 0.46, 0.20)
+	Fx.sparks(parent, pos, Vector3.UP, Color(1.0, 0.86, 0.40), 8, 0.55, 3.2, 0.15, 0.30)
+	Fx.damage_number(parent, pos + Vector3(0.0, 0.45, 0.0), "+%d 金" % mine_gold,
+		Color(1.0, 0.88, 0.42), false)
+	Sound.play("coin", -11.0)
+
+
+## 矿工塔自己打死的敌人：额外补一份赏金（普通击杀奖励已经在 Enemy._die 里发过了）。
+## 由 Bullet 在 take_damage 返回「这一下打死了」时调用，所以是精确的「谁补的刀谁拿赏金」，
+## 溅射 / 毒池 / 灼烧这些没有子弹归属的伤害不会白送赏金。
+func on_kill_bounty(e) -> void:
+	if kind != Kind.MINER or bounty_gold <= 0:
+		return
+	GameState.add_gold(bounty_gold)
+	earned_total += bounty_gold
+	var parent := get_parent()
+	if parent == null:
+		return
+	var pos := global_position + Vector3(0.0, muzzle_y * 0.7, 0.4)
+	if e != null and is_instance_valid(e):
+		pos = e.global_position + Vector3(0.0, 0.9, 0.0)
+	Fx.flash(parent, pos, Color(1.0, 0.80, 0.30), 0.34, 0.16)
+	Fx.sparks(parent, pos, Vector3.UP, Color(1.0, 0.85, 0.35), 5, 0.55, 2.8, 0.12, 0.26)
+	Fx.damage_number(parent, pos, "+%d 金" % bounty_gold, Color(1.0, 0.88, 0.42), false)
+	Sound.play("coin", -13.0)
+
 # ---------------------------------------------------------------- 战斗
+
+## 这座塔是否被火翼蝠魔点的火墙挡住：任意一道墙判定成立，整座塔就哑火。
+## 判定的是「塔的位置」而不是敌人 —— 墙立在路上，挡的是这一侧炮塔的视线，
+## 所以同一道墙能同时封掉三个相邻塔位（墙长 3 格）。
+func _blocked_by_fire_wall() -> bool:
+	for w in get_tree().get_nodes_in_group("fire_walls"):
+		if w == null or not is_instance_valid(w):
+			continue
+		if w.blocks_tower(global_position):
+			return true
+	return false
+
+
+## 被挡住时收掉一切正在进行的攻击；冷却与瞄准不动，墙一消失就能接着打。
+func _stop_attacks_for_wall() -> void:
+	if _beam != null and is_instance_valid(_beam):
+		_beam.stop()
+		_beam_target = null
+		_beam_tick = 0.0
+	if _fj != null and is_instance_valid(_fj):
+		_fj.stop()
+	if _fj_left > 0.0:
+		_end_flame_spray()
+	_clear_storm()
+	if _field_mi != null and is_instance_valid(_field_mi):
+		_field_mi.visible = false
+		_field_tick = 0.0
+	if _fog != null and is_instance_valid(_fog):
+		_fog.visible = false
+
 
 func _find_target():
 	var best = null
@@ -1099,7 +1220,9 @@ func _find_target():
 		var dx := p.x - global_position.x
 		var dz := p.z - global_position.z
 		var dsq := dx * dx + dz * dz
-		if dsq > range_sq:
+		# 熔心之主眩晕显形时（is_global_target）所有塔无视射程都能锁定它
+		var global_target: bool = e.has_method("is_global_target") and e.is_global_target()
+		if dsq > range_sq and not global_target:
 			continue
 		var score := _target_score(e, dsq)
 		if score > best_score:
@@ -1109,6 +1232,9 @@ func _find_target():
 
 
 func _target_score(e, dsq: float) -> float:
+	# 眩晕中的熔心之主永远最优先：能量爆发窗口就是给所有塔集火它用的
+	if e.has_method("is_global_target") and e.is_global_target():
+		return 1.0e9
 	match priority:
 		Priority.FRONT:
 			return float(e.progress)
@@ -1144,7 +1270,7 @@ func _shoot(target) -> void:
 	b.name = "Bullet"
 	get_parent().add_child(b)
 	b.global_position = muzzle
-	b.configure(target, damage, splash, slow, TowerData.SLOW_TIME, is_crit, float(DATA[kind]["bullet"]), chain, dot, kind, level, mutation)
+	b.configure(target, damage, splash, slow, TowerData.SLOW_TIME, is_crit, float(DATA[kind]["bullet"]), chain, dot, kind, level, mutation, self)
 	_recoil = 1.0
 	Sound.play("shoot")
 	# 开火表现按塔分派：箭塔是四层「弩臂弹弦」，喷火塔在枪口补一记点火光，
@@ -1161,6 +1287,9 @@ func _shoot(target) -> void:
 		Fx.flash(get_parent(), muzzle, col, 0.34, 0.12)
 	elif kind == Kind.TESLA:
 		Fx.flash(get_parent(), muzzle, Fx.BOLT_COLOR.lerp(Color.WHITE, 0.30), 0.28, 0.10)
+	elif kind == Kind.MINER:
+		# 矿工塔扔的是矿石：枪口一记金色爆闪（和命中时的金火星对得上）
+		Fx.flash(get_parent(), muzzle, Color(1.0, 0.84, 0.36), 0.30, 0.10)
 	else:
 		Fx.flash(get_parent(), muzzle, Color(1.0, 0.9, 0.5), 0.22, 0.08)
 
@@ -1409,9 +1538,12 @@ func _cam_dir() -> Vector3:
 
 
 ## 目标是否还在射程内（只算水平距离，和 _find_target 的口径一致）
+## 例外：眩晕显形的熔心之主（is_global_target）无视射程，所有塔都能打到它
 func _in_range(e) -> bool:
 	if e == null or not is_instance_valid(e):
 		return false
+	if e.has_method("is_global_target") and e.is_global_target():
+		return true
 	var p: Vector3 = e.global_position
 	var dx := p.x - global_position.x
 	var dz := p.z - global_position.z
@@ -1758,6 +1890,8 @@ func kind_suffix() -> String:
 			return "flame"
 		Kind.POISON:
 			return "poison"
+		Kind.MINER:
+			return "miner"
 		_:
 			return "arrow"
 
@@ -1767,7 +1901,8 @@ func _weapon() -> String:
 	match kind:
 		Kind.CANNON:
 			return "weapon-cannon"
-		Kind.FROST, Kind.TESLA, Kind.FLAME, Kind.POISON:
+	# 毒瓶塔 / 矿工塔共用「平台 + 独立部件」的塔顶
+		Kind.FROST, Kind.TESLA, Kind.FLAME, Kind.POISON, Kind.MINER:
 			return "weapon-turret"
 		_:
 			return "weapon-ballista"
@@ -1887,6 +2022,12 @@ func info_text() -> String:
 		line += "（原 %.2f）" % fire_rate
 	if is_aura():
 		line = "冰雾光环：射程 %.1f 内减速 %.0f%% · 不造成伤害" % [range_v, slow * 100.0]
+	# 矿工塔：把「挖矿 / 赏金」的具体数值写进说明行（随等级与变异实时变），
+	# 不再另起一行 —— 情报面板只有 236px 高，多一行就会把等级提示顶出面板
+	var desc := str(d["desc"])
+	if kind == Kind.MINER:
+		desc = "开波后每 %.0f 秒挖 %d 金 · 击杀赏金 +%d\n本塔已产出 %d 金" % [
+			float(TowerData.MINER_TICK), mine_gold, bounty_gold, earned_total]
 	return "[%s Lv.%d]\n%s\n%s\n目标优先级：%s（Q 切换）\n%s%s" % [
-		title_name, level, line, d["desc"], priority_name(), tip, synergy_text()
+		title_name, level, line, desc, priority_name(), tip, synergy_text()
 	]

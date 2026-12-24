@@ -3,7 +3,7 @@ class_name Enemy
 ## 敌人：沿 GameGrid 生成的固定路线行进，支持减速、血条、漏怪扣血。
 ## 固定路线下建塔不会改变行进路径，所以战斗中不再重算；repath() 仅作兜底保留。
 
-enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD }
+enum Kind { GRUNT, RUNNER, TANK, BOSS, FLYER, SHIELD, HEALER, SPLITTER, CLOAK, MINI_BOSS, ICEBREAKER, FROSTWEAVER, FROSTLING, SNOWKING, PINELORD, HELLDEMON, FIREIMP, MAGMAGOLEM, FIREBAT, VOLCANO_BOSS }
 
 const DATA := EnemyData.DATA
 
@@ -175,6 +175,7 @@ var _cam: Camera3D
 
 var _marker_root: Node3D        # 首领头顶的悬浮标记
 var _marker_gem: MeshInstance3D # 标记里旋转的宝石
+var _marker_label: Label3D      # 首领标记文字（熔心之主每帧刷新能量 / 眩晕读数）
 var _marker_base_y: float = 0.0
 var _marker_t: float = 0.0
 
@@ -199,23 +200,45 @@ var _roll_locked: bool = false        # 路程过半后封存技能：一旦判�
 var _hold_timer: float = 0.0
 var _hold_t: float = 0.0
 
+## 熔心之主（第三关 boss）：固定在熔岩湖中央，不沿路线移动。
+## 平时无敌 / 不可被锁定，召唤小怪；玩家击杀小怪积攒 _volcano_kills，满值后触发眩晕并显形。
+## 眩晕期间所有塔无视射程都能攻击它（Tower._can_hit / Enemy.is_global_target）。
+var _volcano_stunned: bool = false
+var _volcano_stun_timer: float = 0.0
+var _volcano_kills: int = 0
+var _lava_shocked: bool = false         # 第三关 boss 眩晕时小怪同步眩晕（表现 / 停手）
+var _volcano_summon_timer: float = 0.0
+var _volcano_erupt_timer: float = 0.0
+var _volcano_t: float = 0.0
+var _lava_throws: Array = []       # 二阶段已触发、正在抓取 / 飞行中的岩浆团（每条记录见 _lava_boss_eruption）
+var _lava_model: Node3D = null     # 熔心之主的程序化模型根节点（LavaBossModel，用于状态染色 / 呼吸动画）
+## 火翼蝠魔的火墙计时：到点就在身下这段路上挑一侧点墙（挡 3 个塔位）
+var _fw_timer: float = 0.0
+
+## 破浆而出：> 0 时整只沉在熔岩湖面以下，边上升边从喷发的火柱里钻出来。
+## 由 Main 在「从湖里刷出火翼蝠魔」时传入；普通出怪点刷出来的默认 0。
+var _emerge_total: float = 0.0
+var _emerge_left: float = 0.0
+
 # ---------------------------------------------------------------- 生成
 
 ## swim：碎冰者的「水面段」在 cells 里的首尾下标（Vector2i(-1,-1) = 全程不下水）。
 ## 传 cells 下标而不是 path_world 下标，是因为调用方本来就是按格子算的；
 ## 这里统一 +1 换成 path_world 下标（[0] 是出生点）。
+## emerge > 0：从熔岩湖里破浆而出（火翼蝠魔专用），这段时间沉在湖面下、不可锁定。
 func spawn(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scale: float, wave: int,
-		swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0) -> void:
-	_init_enemy(k, start_pos, world_path, hp_scale, wave, -1, swim, hold)
+		swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0, emerge: float = 0.0, speed_mul: float = 1.0) -> void:
+	_init_enemy(k, start_pos, world_path, hp_scale, wave, -1, swim, hold, emerge, speed_mul)
 
 
 func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scale: float, wave: int,
-		reward_override: int, swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0) -> void:
+		reward_override: int, swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0,
+		emerge: float = 0.0, speed_mul: float = 1.0) -> void:
 	kind = k
 	var d: Dictionary = DATA[k]
 	max_hp = float(d["hp"]) * hp_scale
 	hp = max_hp
-	base_speed = float(d["speed"])
+	base_speed = float(d["speed"]) * speed_mul
 	if reward_override >= 0:
 		reward = reward_override
 	else:
@@ -251,6 +274,19 @@ func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scal
 	# 入口驻守（只有被 Main 指定了时长才会 > 0，上帝模式刷出来的照常走）
 	_hold_timer = maxf(hold, 0.0)
 	_hold_t = 0.0
+	# 熔心之主：从水晶能量 0 开始，登场后很快开始第一次召唤
+	_volcano_stunned = false
+	_volcano_stun_timer = 0.0
+	_volcano_kills = 0
+	_lava_shocked = false
+	_volcano_summon_timer = float(EnemyData.LAVA_BOSS_FIRST_SUMMON)
+	_volcano_erupt_timer = 0.0
+	_volcano_t = 0.0
+	_lava_throws.clear()
+	_lava_model = null
+	_fw_timer = float(EnemyData.FIREWALL_FIRST) if k == Kind.FIREBAT else 0.0
+	_emerge_total = maxf(emerge, 0.0)
+	_emerge_left = _emerge_total
 	_cloaked = false
 	_cloak_timer = 0.0
 	_dot_dps = 0.0
@@ -301,8 +337,21 @@ func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scal
 		direct_target = world_path[world_path.size() - 1]
 	name = "%s" % d["name"]
 	add_to_group("enemies")
+	if k == Kind.VOLCANO_BOSS:
+		add_to_group("lava_boss")
 	_roll_elites(wave)
 	_build(d)
+	if k == Kind.VOLCANO_BOSS:
+		_update_lava_boss_marker()
+	# 破浆而出：先整只沉到熔岩湖面以下（湖面不透明，玩家只看到翻涌的岩浆），
+	# 血条也先藏起来 —— 不然一道血条悬在湖面上，等于提前把「它要从这出来」漏给玩家。
+	if _emerge_total > 0.0:
+		_body.position.y = -_body_h - 0.15
+		# 熔岩面是半透明发光材质、不挡渲染：只靠「沉下去」藏不住，必须显式隐藏。
+		# 等身体升到湖面以上一段时间（见飞行分支的 k > 0.35）再露头。
+		_body.visible = false
+		if _bar_root != null:
+			_bar_root.visible = false
 	if cloak:
 		_cloaked = true
 		_apply_cloak_visual()
@@ -356,18 +405,8 @@ func _apply_elites() -> void:
 ## 首领是「有技能的那几只」：小首领（战吼 / 集结）、霜松（战吼 / 扎根）、
 ## 大首领（迷雾 / 虚空赐福 / 狂暴）、雪人王（雪球 / 暴雪 / 滚雪球）
 func is_boss() -> bool:
-	return kind == Kind.BOSS or kind == Kind.MINI_BOSS or kind == Kind.SNOWKING or kind == Kind.PINELORD
-
-
-## 第一次放技能的延迟：首领登场先走一小段，给玩家一点反应时间
-func _first_skill_delay() -> float:
-	if kind == Kind.MINI_BOSS or kind == Kind.PINELORD:
-		return float(EnemyData.WARCRY_INTERVAL) * 0.6
-	if kind == Kind.BOSS:
-		return float(EnemyData.BOSS_AURA_INTERVAL) * 0.5
-	if kind == Kind.SNOWKING:
-		return float(EnemyData.SNOWBALL_INTERVAL) * 0.5
-	return 0.0
+	return kind == Kind.BOSS or kind == Kind.MINI_BOSS or kind == Kind.SNOWKING \
+		or kind == Kind.PINELORD or kind == Kind.VOLCANO_BOSS
 
 
 ## 战吼加速：可被更长的 / 更强的战吼覆盖（取最大值，不叠乘）
@@ -385,6 +424,10 @@ func _tick_haste(delta: float) -> void:
 
 
 func _tick_boss_skill(delta: float) -> void:
+	# 召唤 → 能量满眩晕 → 显形挨打 → 恢复无敌；半血二阶段抓岩浆团砸塔）
+	if kind == Kind.VOLCANO_BOSS:
+		_tick_lava_boss(delta)
+		return
 	# 半血事件（一次性）：大小首领都会召唤援军，大首领额外进入狂暴
 	if not _summoned and hp <= max_hp * float(EnemyData.SUMMON_HP_RATIO):
 		_summoned = true
@@ -402,6 +445,354 @@ func _tick_boss_skill(delta: float) -> void:
 	else:
 		_skill_timer = float(EnemyData.BOSS_AURA_INTERVAL)
 		_empower_aura()
+
+
+# ---------------------------------------------------------------- 熔心之主（第三关 boss）
+
+func is_lava_boss() -> bool:
+	return kind == Kind.VOLCANO_BOSS
+
+
+## 平时（充能阶段）无敌且不可被锁定：塔不选它、溅射 / 持续伤害 / 状态也全部吃不到。
+func is_lava_boss_immune() -> bool:
+	return kind == Kind.VOLCANO_BOSS and not _volcano_stunned
+
+
+## 眩晕期间显形：所有塔无视射程都能锁定并攻击它（Tower._can_hit / _target_score）。
+func is_global_target() -> bool:
+	return kind == Kind.VOLCANO_BOSS and _volcano_stunned and not _dying
+
+
+## 已经显形、可被攻击且还没眩晕结束
+func is_lava_boss_exposed() -> bool:
+	return is_global_target()
+
+
+func _first_skill_delay() -> float:
+	if kind == Kind.MINI_BOSS or kind == Kind.PINELORD:
+		return float(EnemyData.WARCRY_INTERVAL) * 0.6
+	if kind == Kind.BOSS:
+		return float(EnemyData.BOSS_AURA_INTERVAL) * 0.5
+	if kind == Kind.SNOWKING:
+		return float(EnemyData.SNOWBALL_INTERVAL) * 0.5
+	return 0.0
+
+
+## 小怪被击杀时由其他 Enemy 调过来：累积水晶能量；满值触发「水晶能量爆发」
+func notify_minion_killed() -> void:
+	if kind != Kind.VOLCANO_BOSS or _dying or _volcano_stunned:
+		return
+	var need := int(EnemyData.LAVA_BOSS_KILLS_REQUIRED)
+	_volcano_kills = mini(_volcano_kills + 1, need)
+	# 水晶处补一圈按进度变大的能量波纹，玩家能直接感知到还会差几只
+	var main := get_tree().get_first_node_in_group("main")
+	if main != null and main.has_method("crystal_energy_pulse"):
+		main.call("crystal_energy_pulse", float(_volcano_kills) / float(maxi(need, 1)))
+	if _volcano_kills >= need:
+		_enter_lava_stun()
+	else:
+		_update_lava_boss_marker()
+
+
+## 水晶能量爆发：眩晕 boss、显形（可被攻击）、清掉之前挂上的异常状态
+func _enter_lava_stun() -> void:
+	_volcano_stunned = true
+	_volcano_stun_timer = float(EnemyData.LAVA_BOSS_STUN_TIME)
+	_volcano_kills = 0
+	_clear_lava_status()
+	_update_tint()
+	_update_lava_boss_marker()
+	var parent := get_parent()
+	if parent != null:
+		Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.6, 0.0), Color(0.55, 0.90, 1.0), 3.4, 0.55)
+		Fx.ring(parent, global_position, Color(0.55, 0.90, 1.0), 5.0, 0.85)
+		Fx.ring(parent, global_position, Color(1.0, 0.88, 0.50), 3.2, 0.55)
+		Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 1.0, 0.0),
+			"眩晕 · 可攻击!", Color(0.62, 0.94, 1.0), true)
+	Sound.play("wave")
+	var main := get_tree().get_first_node_in_group("main")
+	if main != null:
+		if main.has_method("crystal_burst_fx"):
+			main.call("crystal_burst_fx")
+		if main.has_method("flash_info"):
+			main.call("flash_info", "水晶能量爆发！熔心之主和场上小怪一起被眩晕并显形 —— 所有塔无视射程都能攻击它！")
+
+
+## 第三关 boss 眩晕时小怪也一起眩晕：每帧直接问 lava_boss 组，
+## 这样眩晕期间新漏出来的怪也会自动吃到，不必逐只下发定时器，boss 醒来即同步恢复。
+func _lava_boss_stun_active() -> bool:
+	for b in get_tree().get_nodes_in_group("lava_boss"):
+		if b != null and is_instance_valid(b) and b.has_method("is_lava_boss_stunned"):
+			if bool(b.call("is_lava_boss_stunned")):
+				return true
+	return false
+
+
+## 眩晕结束：清掉身上残留的减速 / 灼烧等状态，恢复无敌并重新开始召唤
+func _clear_lava_status() -> void:
+	slow_factor = 1.0
+	slow_timer = 0.0
+	slow_extra = 1.0
+	_slow_extra_timer = 0.0
+	_dot_dps = 0.0
+	_dot_timer = 0.0
+	_dot_tick = 0.0
+	_shock_timer = 0.0
+	_poison_dps = 0.0
+	_poison_timer = 0.0
+	_poison_tick = 0.0
+	_bleed_dps = 0.0
+	_bleed_timer = 0.0
+	_bleed_tick = 0.0
+	_armor_break = 0.0
+	_armor_break_timer = 0.0
+	_vuln = 0.0
+	_vuln_timer = 0.0
+	ice_shield = 0.0
+	ice_shield_max = 0.0
+	_ice_shield_timer = 0.0
+	_shield_fx_cd = 0.0
+
+
+func _tick_lava_boss(delta: float) -> void:
+	# 半血事件：第一次掉到 50% 以下时进入二阶段（眩晕中也能触发，但掷岩浆从恢复行动后开始计时）
+	if not _summoned and hp <= max_hp * float(EnemyData.SUMMON_HP_RATIO):
+		_summoned = true
+		_on_half_hp()
+
+	# 已经出手的抓取 / 飞行中的岩浆团照常推进结算（技能已经出手了）
+	_tick_lava_throws(delta)
+
+	if _volcano_stunned:
+		_volcano_stun_timer -= delta
+		if _volcano_stun_timer <= 0.0:
+			_volcano_stunned = false
+			_volcano_stun_timer = 0.0
+			_volcano_kills = 0
+			_volcano_summon_timer = float(EnemyData.LAVA_BOSS_RESUME_DELAY)
+			_clear_lava_status()
+			_update_tint()
+			var parent := get_parent()
+			if parent != null:
+				Fx.ring(parent, global_position, Color(1.0, 0.42, 0.12), 3.6, 0.6)
+				Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.6, 0.0),
+					Color(1.0, 0.40, 0.10), 2.2, 0.45)
+				Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 1.0, 0.0),
+					"恢复无敌", Color(1.0, 0.55, 0.25), false)
+			Sound.play("hit", -8.0)
+			var main := get_tree().get_first_node_in_group("main")
+			if main != null and main.has_method("flash_info"):
+				main.call("flash_info", "熔心之主恢复无敌，继续召唤怪物 —— 再击杀 %d 只小怪重新充满水晶能量" % int(EnemyData.LAVA_BOSS_KILLS_REQUIRED))
+		_update_lava_boss_marker()
+		return
+
+	# 充能阶段：定时召唤小怪
+	_volcano_summon_timer -= delta
+	if _volcano_summon_timer <= 0.0:
+		_volcano_summon_timer = float(EnemyData.LAVA_BOSS_SUMMON_INTERVAL)
+		_lava_boss_summon()
+
+	# 二阶段：周期性从湖里抓起岩浆团砸向炮塔
+	if _enraged:
+		_volcano_erupt_timer -= delta
+		if _volcano_erupt_timer <= 0.0:
+			_volcano_erupt_timer = float(EnemyData.LAVA_BOSS_ERUPT_INTERVAL)
+			_lava_boss_eruption()
+
+	_update_lava_boss_marker()
+
+
+## 从两条古道的入口交替召唤小怪；二阶段强化血量与速度
+func _lava_boss_summon() -> void:
+	var main := get_tree().get_first_node_in_group("main")
+	if main == null or not main.has_method("spawn_lava_minion"):
+		return
+	var hp_mul := float(EnemyData.LAVA_BOSS_SUMMON_HP_COEF)
+	var spd_mul := 1.0
+	if _enraged:
+		hp_mul *= float(EnemyData.LAVA_BOSS_P2_HP_MUL)
+		spd_mul = float(EnemyData.LAVA_BOSS_P2_SPEED_MUL)
+	var pool: Array = [Kind.GRUNT, Kind.GRUNT, Kind.RUNNER, Kind.SHIELD]
+	if _enraged:
+		pool = [Kind.GRUNT, Kind.RUNNER, Kind.RUNNER, Kind.SHIELD, Kind.TANK]
+	var count := int(EnemyData.LAVA_BOSS_SUMMON_COUNT)
+	for i in range(count):
+		var pick: int = pool[randi() % pool.size()]
+		main.call("spawn_lava_minion", pick, hp_mul, spd_mul)
+	# 召唤表现：朝向两条入口方向的两圈熔火
+	var parent := get_parent()
+	if parent != null:
+		Fx.ring(parent, global_position, Color(1.0, 0.45, 0.12), 2.6, 0.45)
+		Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.6, 0.0),
+			Color(1.0, 0.50, 0.15), 1.8 if _enraged else 1.3, 0.30)
+	Sound.play("hit", -10.0)
+
+
+## 二阶段技能：随机挑 1~2 座塔，红圈预警；首领伸出对应一侧的石拳探进熔岩湖抓取岩浆团，
+## 举起后挥臂掷向目标（grab_time 成形、throw_time 脱手），岩浆团沿抛物线砸落时毁塔
+func _lava_boss_eruption() -> void:
+	var towers: Array = []
+	for t in get_tree().get_nodes_in_group("towers"):
+		if t != null and is_instance_valid(t):
+			towers.append(t)
+	if towers.is_empty():
+		_volcano_erupt_timer = 4.0
+		return
+	var max_n := mini(int(EnemyData.LAVA_BOSS_ERUPT_MAX), towers.size())
+	var min_n := mini(int(EnemyData.LAVA_BOSS_ERUPT_MIN), max_n)
+	var n := randi_range(maxi(min_n, 1), maxi(max_n, 1))
+	var parent := get_parent()
+	var warn := float(EnemyData.LAVA_BOSS_ERUPT_WARN)
+	var boss_x := global_position.x
+	var used_sides := {}
+	for i in range(n):
+		var idx := randi() % towers.size()
+		var t = towers[idx]
+		towers.remove_at(idx)
+		if t == null or not is_instance_valid(t):
+			continue
+		var pos: Vector3 = t.global_position
+		# 目标在左半场就用左手、右半场就用右手；两只手不会同时抓同一滩
+		var side: int = -1 if pos.x < boss_x else 1
+		if used_sides.has(side):
+			side = -side
+		if used_sides.has(side):
+			side = 1
+		used_sides[side] = true
+		if parent != null:
+			Fx.ring(parent, pos + Vector3(0.0, 0.12, 0.0), Color(1.0, 0.30, 0.08),
+				1.15, warn)
+			Fx.ring(parent, pos + Vector3(0.0, 0.16, 0.0), Color(1.0, 0.72, 0.22),
+				0.65, warn * 0.9)
+			Fx.flash(parent, pos + Vector3(0.0, 0.8, 0.0), Color(1.0, 0.42, 0.12), 0.9, 0.5)
+			Fx.damage_number(parent, pos + Vector3(0.0, 2.6, 0.0), "岩浆来袭!", Color(1.0, 0.50, 0.16), true)
+		_lava_throws.append({
+			"t": 0.0, "side": side, "tower": t, "target_pos": pos,
+			"blob": null, "grabbed": false, "released": false,
+		})
+	Sound.play("wave", -8.0)
+	# 首领头顶也提示一下
+	if _marker_label != null and is_instance_valid(_marker_label):
+		Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 1.4, 0.0),
+			"岩浆来袭!", Color(1.0, 0.45, 0.12), true)
+
+
+## 推进二阶段掷岩浆的时间线：抓取时刻在掌中生成岩浆团、脱手时刻放飞，并同步驱动手臂姿势。
+## 对塔的伤害由 LavaBlob 落地时自己结算。
+func _tick_lava_throws(delta: float) -> void:
+	if _lava_throws.is_empty():
+		return
+	var parent := get_parent()
+	var grab_t := float(EnemyData.LAVA_BOSS_GRAB_TIME)
+	var throw_t := float(EnemyData.LAVA_BOSS_THROW_TIME)
+	var warn := float(EnemyData.LAVA_BOSS_ERUPT_WARN)
+	var s := float(DATA[kind]["size"])
+	var i := 0
+	while i < _lava_throws.size():
+		var rec: Dictionary = _lava_throws[i]
+		rec["t"] = float(rec["t"]) + delta
+		var t: float = float(rec["t"])
+		var side: int = int(rec["side"])
+		# 手臂跟随技能进度摆动（抓取 → 举起 → 挥臂 → 收回）
+		if _lava_model != null and is_instance_valid(_lava_model):
+			LavaBossModel.pose_arm(_lava_model, side, t, grab_t, throw_t)
+		if not bool(rec["grabbed"]) and t >= grab_t:
+			rec["grabbed"] = true
+			if parent != null:
+				var blob := LavaBlob.new()
+				parent.add_child(blob)
+				var hand: Node3D = null
+				if _lava_model != null and is_instance_valid(_lava_model):
+					hand = LavaBossModel.get_hand(_lava_model, side)
+				if hand != null and is_instance_valid(hand):
+					blob.hold_on(hand, LavaBossModel.hold_point_local(s), LavaBossModel.blob_radius(s), parent)
+				else:
+					# 没有模型时的回退：岩浆团直接在首领上方成形
+					blob.appear_at(global_position + Vector3(0.0, _body_h * 0.75, 0.0),
+						LavaBossModel.blob_radius(s), parent)
+				rec["blob"] = blob
+				Sound.play("hit", -8.0)
+		if not bool(rec["released"]) and t >= throw_t:
+			rec["released"] = true
+			var blob2 = rec.get("blob", null)
+			if blob2 == null or not is_instance_valid(blob2):
+				if parent != null:
+					blob2 = LavaBlob.new()
+					parent.add_child(blob2)
+					blob2.appear_at(global_position + Vector3(0.0, _body_h * 0.75, 0.0),
+						LavaBossModel.blob_radius(s), parent)
+					rec["blob"] = blob2
+			if blob2 != null and is_instance_valid(blob2):
+				blob2.launch(parent, rec["tower"], rec["target_pos"], maxf(warn - throw_t, 0.25))
+			rec["tower"] = null
+		if bool(rec["released"]) and t >= warn + 0.1:
+			if _lava_model != null and is_instance_valid(_lava_model):
+				LavaBossModel.restore_arm(_lava_model, side)
+			_lava_throws.remove_at(i)
+			continue
+		i += 1
+
+
+## 首领倒下：取消还在手里 / 半空中的岩浆团并收回手臂（塔不再被误毁）
+func _cancel_lava_throws() -> void:
+	for rec in _lava_throws:
+		if rec == null:
+			continue
+		var b = rec.get("blob", null)
+		if b != null and is_instance_valid(b) and b.is_active():
+			b.cancel()
+	_lava_throws.clear()
+	if _lava_model != null and is_instance_valid(_lava_model):
+		LavaBossModel.clear_throws(_lava_model)
+
+
+## 头顶标记 / 屏幕顶部 Boss 血条共用的状态读数
+func lava_boss_status_text() -> String:
+	if kind != Kind.VOLCANO_BOSS:
+		return ""
+	if _volcano_stunned:
+		return "眩晕 %.1f 秒 · 可攻击!" % maxf(_volcano_stun_timer, 0.0)
+	var need := int(EnemyData.LAVA_BOSS_KILLS_REQUIRED)
+	if _enraged:
+		return "二阶段 · 能量 %d/%d" % [_volcano_kills, need]
+	return "能量 %d/%d" % [_volcano_kills, need]
+
+
+## 屏幕顶部 Boss 血条用：是否处于眩晕显形状态
+func is_lava_boss_stunned() -> bool:
+	return kind == Kind.VOLCANO_BOSS and _volcano_stunned
+
+
+## 屏幕顶部 Boss 血条用：是否已进入半血二阶段
+func is_lava_boss_enraged() -> bool:
+	return kind == Kind.VOLCANO_BOSS and _enraged
+
+
+func _update_lava_boss_marker() -> void:
+	if kind != Kind.VOLCANO_BOSS:
+		return
+	if _marker_label == null or not is_instance_valid(_marker_label):
+		return
+	var text := lava_boss_status_text()
+	if _marker_label.text != text:
+		_marker_label.text = text
+
+
+## 熔心之主的动画：头骨轻微起伏、眼窝/宝石/熔岩纹脉动；双手撑在岸上不动，
+## 所以不再整只 _body 上下漂 / 自转。
+func _animate_lava_boss(delta: float) -> void:
+	_volcano_t += delta
+	if _lava_model != null and is_instance_valid(_lava_model):
+		LavaBossModel.animate(_lava_model, _volcano_t, _volcano_stunned, _enraged)
+		return
+	# 没有模型时的占位球体回退
+	if _body != null and is_instance_valid(_body):
+		_body.position.y = 0.18 + sin(_volcano_t * 1.7) * 0.16
+		_body.rotation.y += delta * (0.35 if _volcano_stunned else 0.65)
+	if _mat != null:
+		var base_e := 1.55 if _volcano_stunned else (1.15 if _enraged else 0.65)
+		var speed := 5.0 if _volcano_stunned else 2.4
+		_mat.emission_energy_multiplier = base_e + 0.20 * sin(_volcano_t * speed)
 
 
 ## 雪球冷却：半血「暴雪」之后砸得更勤
@@ -781,6 +1172,24 @@ func _on_half_hp() -> void:
 		Fx.damage_number(parent, global_position + Vector3(0.0, 2.6, 0.0), "扎根", Color(0.62, 0.94, 0.74), false)
 		Sound.play("wave")
 		_summon_guards(int(EnemyData.PINE_SUMMON), Kind.FROSTLING)
+	elif kind == Kind.VOLCANO_BOSS:
+		# 熔心之主半血「二阶段」：先挣脱身上所有异常状态，召唤物血量 / 速度强化，
+		# 并立刻掷出第一团岩浆，之后才进入周期冷却
+		_enraged = true
+		_clear_lava_status()
+		_volcano_erupt_timer = float(EnemyData.LAVA_BOSS_ERUPT_INTERVAL)
+		_update_tint()
+		Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.6, 0.0), Color(1.0, 0.25, 0.08), 3.0, 0.55)
+		Fx.ring(parent, global_position, Color(1.0, 0.35, 0.10), 4.6, 0.8)
+		Fx.ring(parent, global_position, Color(1.0, 0.78, 0.30), 2.8, 0.5)
+		Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 1.0, 0.0),
+			"二阶段 · 岩浆来袭!", Color(1.0, 0.45, 0.15), true)
+		Sound.play("wave")
+		# 立即出手：不等 2.5 秒的首次延迟，进入二阶段当场就抓岩浆团砸塔
+		_lava_boss_eruption()
+		var main := get_tree().get_first_node_in_group("main")
+		if main != null and main.has_method("flash_info"):
+			main.call("flash_info", "熔心之主进入二阶段！它挣脱了所有异常状态并立刻掷出岩浆，召唤物血量与速度强化 —— 红圈预警的塔会被岩浆吞没！")
 	else:
 		Fx.ring(parent, global_position, Color(1.0, 0.55, 0.25), 2.6, 0.5)
 		Fx.damage_number(parent, global_position + Vector3(0.0, 1.8, 0.0), "集结", Color(1.0, 0.72, 0.35), false)
@@ -826,6 +1235,22 @@ func _build(d: Dictionary) -> void:
 		sprite_ok = true
 	elif kind == Kind.PINELORD:
 		_build_pinelord_body(s)
+		sprite_ok = true
+	elif kind == Kind.VOLCANO_BOSS:
+		# 正式造型：骷髅头熔心之主 + 撑在两侧岸上的石拳（scripts/LavaBossModel.gd）
+		_build_lava_boss_body(s)
+		sprite_ok = true
+	elif kind == Kind.HELLDEMON:
+		_build_hell_demon_body(s)
+		sprite_ok = true
+	elif kind == Kind.FIREIMP:
+		_build_fire_imp_body(s)
+		sprite_ok = true
+	elif kind == Kind.MAGMAGOLEM:
+		_build_magma_golem_body(s)
+		sprite_ok = true
+	elif kind == Kind.FIREBAT:
+		_build_fire_bat_body(s)
 		sprite_ok = true
 
 	# 优先用 res://models/enemies/enemy_<类型>.glb（放了模型就不再用程序化几何）
@@ -878,7 +1303,7 @@ func _build(d: Dictionary) -> void:
 
 	# 首领体型更大，血条同步加宽，远看也能盯住它的血线
 	var bar_w := BAR_WIDTH
-	if kind == Kind.BOSS or kind == Kind.SNOWKING:
+	if kind == Kind.BOSS or kind == Kind.SNOWKING or kind == Kind.VOLCANO_BOSS:
 		bar_w = BAR_WIDTH * 2.0
 	elif kind == Kind.MINI_BOSS:
 		bar_w = BAR_WIDTH * 1.5
@@ -886,9 +1311,13 @@ func _build(d: Dictionary) -> void:
 	# 1.05*s+0.25 让大小怪的血条都贴着脑袋，不会因为放大而飘到半空。
 	# 3D 造型（霜崽 / 雪人王 / 霜松）的头顶就是 _body_h，用同一套公式会飘出去一截。
 	var bar_y := 1.05 * s + 0.25
-	if kind == Kind.FROSTLING or kind == Kind.SNOWKING or kind == Kind.PINELORD:
+	if kind == Kind.FROSTLING or kind == Kind.SNOWKING or kind == Kind.PINELORD \
+			or kind == Kind.HELLDEMON or kind == Kind.FIREIMP or kind == Kind.MAGMAGOLEM \
+			or kind == Kind.FIREBAT or kind == Kind.VOLCANO_BOSS:
 		bar_y = _body_h + 0.20
-	_build_bar(bar_y, bar_w)
+	# 熔心之主的血条固定在屏幕最顶部（GameUI 的 BossBar），场上不再画悬浮血条
+	if kind != Kind.VOLCANO_BOSS:
+		_build_bar(bar_y, bar_w)
 
 	if kind == Kind.SHIELD:
 		_build_shield_ring(s)
@@ -908,6 +1337,13 @@ func _build(d: Dictionary) -> void:
 		# 霜松：松绿光环 + 头顶「MINI BOSS」，和通用小首领的橙环区分开
 		_build_boss_ring(s, Color(0.36, 0.86, 0.52))
 		_build_boss_marker(s, Color(0.44, 0.94, 0.60), "MINI BOSS")
+	elif kind == Kind.VOLCANO_BOSS:
+		# 熔心之主：熔火橙环 + 头顶「BOSS」（文字稍后在 _update_lava_boss_marker 里换成能量读数）
+		# 模型很宽，地面光环几乎会被长袍/双手挡住；仍保留原尺寸，不额外放大免得铺满湖面
+		_build_boss_ring(s, Color(1.0, 0.36, 0.10))
+		_build_boss_marker(s, Color(1.0, 0.44, 0.14), "BOSS")
+		if _marker_label != null and is_instance_valid(_marker_label):
+			_marker_label.font_size = 72
 	if not elites.is_empty():
 		_build_elite_ring(s)
 
@@ -926,6 +1362,32 @@ func _build_frostling_body(s: float) -> void:
 ## 霜松（小 boss）：程序化 3D 造型（组成见 PineBossModel）
 func _build_pinelord_body(s: float) -> void:
 	_attach_model_body(PineBossModel.build(s), 1.57 * s)
+
+
+## 熔心之主（第三关 boss）：程序化 3D 造型（组成见 LavaBossModel）——
+## 骨白骷髅头 + 铜角头冠 + 额头熔火宝石 + 暗红长袍，两只巨大石拳撑在熔岩湖两侧岸上。
+func _build_lava_boss_body(s: float) -> void:
+	var model := LavaBossModel.build(s)
+	_lava_model = model
+	_attach_model_body(model, 2.60 * s)
+## 熔岩恶魔（第三张图精英）：程序化 3D 造型（组成见 HellDemonModel）
+func _build_hell_demon_body(s: float) -> void:
+	_attach_model_body(HellDemonModel.build(s), 1.78 * s)
+
+
+## 火苗小鬼（第三张图常规小怪）：程序化 3D 造型（组成见 FireImpModel）
+func _build_fire_imp_body(s: float) -> void:
+	_attach_model_body(FireImpModel.build(s), 1.55 * s)
+
+
+## 炎岩巨魔（第三张图岩石重甲）：程序化 3D 造型（组成见 MagmaGolemModel）
+func _build_magma_golem_body(s: float) -> void:
+	_attach_model_body(MagmaGolemModel.build(s), 1.42 * s)
+
+
+## 火翼蝠魔（第三张图飞行怪）：程序化 3D 造型（组成见 FireBatModel）
+func _build_fire_bat_body(s: float) -> void:
+	_attach_model_body(FireBatModel.build(s), 1.32 * s)
 
 
 ## 把程序化 3D 造型挂到 _body 上：
@@ -1025,6 +1487,14 @@ func slot_suffix() -> String:
 			return "snowking"
 		Kind.PINELORD:
 			return "pinelord"
+		Kind.HELLDEMON:
+			return "helldemon"
+		Kind.FIREIMP:
+			return "fireimp"
+		Kind.MAGMAGOLEM:
+			return "magmagolem"
+		Kind.FIREBAT:
+			return "firebat"
 		Kind.MINI_BOSS:
 			return "miniboss"
 		Kind.FLYER:
@@ -1041,6 +1511,8 @@ func slot_suffix() -> String:
 			return "frostweaver"
 		Kind.FROSTLING:
 			return "frostling"
+		Kind.VOLCANO_BOSS:
+			return "volcanoboss"
 		_:
 			return "grunt"
 
@@ -1154,6 +1626,9 @@ func _build_boss_marker(s: float, col: Color, text: String) -> void:
 	var bar_y := 1.05 * s + 0.25
 	if _bar_root != null and is_instance_valid(_bar_root):
 		bar_y = _bar_root.position.y
+	elif kind == Kind.VOLCANO_BOSS:
+		# 熔心之主没有场上血条（血条在屏幕顶部），标记仍按原血条高度悬在球体上方
+		bar_y = _body_h + 0.20
 	_marker_base_y = bar_y + 0.60
 	_marker_root.position.y = _marker_base_y
 	add_child(_marker_root)
@@ -1167,6 +1642,7 @@ func _build_boss_marker(s: float, col: Color, text: String) -> void:
 	label.modulate = col.lightened(0.30)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
+	_marker_label = label
 	_marker_root.add_child(label)
 
 	_marker_gem = MeshInstance3D.new()
@@ -1223,8 +1699,24 @@ func _process(delta: float) -> void:
 		_face_bar_to_camera()
 		_animate_boss_marker(delta)
 		_animate_wake(delta)
+		if kind == Kind.VOLCANO_BOSS:
+			_animate_lava_boss(delta)
 	if not GameState.running or _dying:
 		return
+	# 第三关 boss 眩晕时小怪同步眩晕：停移动 / 停技能 / 停状态结算，boss 醒来立即恢复。
+	# 每帧问一次 lava_boss 组，眩晕窗口里新刷出来的怪也会自动吃到。
+	if kind != Kind.VOLCANO_BOSS:
+		var shocked := _lava_boss_stun_active()
+		if shocked != _lava_shocked:
+			_lava_shocked = shocked
+			_update_tint()
+			if shocked:
+				var parent := get_parent()
+				if parent != null:
+					Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.5, 0.0),
+						Color(0.55, 0.90, 1.0), 1.2, 0.28)
+		if _lava_shocked:
+			return
 	# 迷雾进出：只改显隐与不可选中，移动 / 技能照常（雾里的怪还在往家里走）
 	_tick_fog(delta)
 	# 被雪人王的滚雪球卷着：收在球里，等球炸开再继续走
@@ -1256,6 +1748,9 @@ func _process(delta: float) -> void:
 	if kind == Kind.SNOWKING:
 		_tick_roll(delta)
 	_tick_ice_armor(delta)
+	# 火翼蝠魔：飞行辅助，路过道路时在塔多的那一侧点一道火墙
+	if kind == Kind.FIREBAT:
+		_tick_fire_wall(delta)
 
 	if heal > 0.0:
 		_heal_timer -= delta
@@ -1333,12 +1828,19 @@ func _process(delta: float) -> void:
 			_body.position.y = sin(_hold_t * 2.4) * 0.05
 			return
 
+	# 熔心之主固定在熔岩湖中央，不沿路线移动（也就不会漏进基地）
+	if kind == Kind.VOLCANO_BOSS:
+		return
+
 	if flying:
 		# 飞行怪：直线飞向基地，无视地形阻挡
 		var fdir := direct_target - global_position
 		fdir.y = 0.0
 		var fdist := fdir.length()
 		var fstep := base_speed * speed_mul() * delta
+		# 破浆而出：刚钻出湖面时先慢慢升空，别一出生就窜出去，喷发演出才跟得上
+		if _emerge_left > 0.0:
+			fstep *= 0.25
 		if fdist <= fstep:
 			progress += fdist
 			_leak()
@@ -1347,7 +1849,18 @@ func _process(delta: float) -> void:
 		progress += fstep
 		if fdist > 0.0001:
 			_body.rotation.y = atan2(fdir.x, fdir.z)
-		_body.position.y = sin(progress * 3.0) * 0.08 + 0.3
+		if _emerge_left > 0.0:
+			_emerge_left = maxf(_emerge_left - delta, 0.0)
+			var k := 1.0 - _emerge_left / maxf(_emerge_total, 0.001)
+			# ease-out：先猛地窜出湖面，再稳稳停在飞行高度
+			_body.position.y = lerpf(-_body_h - 0.15, 0.3, 1.0 - pow(1.0 - k, 2.4))
+			# 身体大半露出湖面之后才显形：太早露头会从半透明的熔岩面下透出轮廓
+			if not _body.visible and k > 0.35:
+				_body.visible = true
+			if _emerge_left <= 0.0 and _bar_root != null:
+				_bar_root.visible = true
+		else:
+			_body.position.y = sin(progress * 3.0) * 0.08 + 0.3
 		return
 
 	if path_idx >= path_world.size():
@@ -1620,6 +2133,110 @@ func _ice_armor_aura() -> void:
 	if cast > 0:
 		Sound.play("levelup", -12.0)
 
+# ---------------------------------------------------------------- 火墙（火翼蝠魔）
+
+## 火翼蝠魔的技能：冷却到点后，在身下这段道路上挑一侧点起一道火墙。
+## 选哪一侧：看火墙覆盖范围内两边各有多少塔，选多的那一边 ——
+## 「挡这一侧」意味着那一侧所有炮塔整座哑火，所以挡塔多的一侧收益最大。
+## 附近没有塔 / 离道路太远就不放，1 秒后再找（不白烧冷却）。
+func _tick_fire_wall(delta: float) -> void:
+	if _fw_timer > 0.0:
+		_fw_timer -= delta
+		return
+	# 快到家了：墙挡不住家门口的塔，还会把守军自己封住，没必要放
+	if global_position.distance_to(direct_target) < 5.0:
+		return
+	var spot := _fire_wall_spot()
+	if spot.is_empty():
+		_fw_timer = 1.0
+		return
+	var host := _fire_wall_host()
+	if host == null:
+		return
+	var center: Vector3 = spot["center"]
+	var wall := FireWall.new()
+	wall.name = "FireWall"
+	_fw_timer = float(EnemyData.FIREWALL_INTERVAL)
+	host.add_child(wall)
+	wall.setup(center, spot["along"], spot["side"],
+		float(EnemyData.FIREWALL_LENGTH), float(EnemyData.FIREWALL_TIME))
+	# 起墙反馈：一圈橙色冲击环 + 「火墙」飘字，玩家能立刻明白这一侧的塔为什么哑了
+	var fx := get_parent()
+	if fx != null:
+		Fx.ring(fx, center, Color(1.0, 0.42, 0.10), 3.4, 0.6)
+		Fx.damage_number(fx, center + Vector3(0.0, 2.2, 0.0), "火墙", Color(1.0, 0.62, 0.22), false)
+	Sound.play("explosion", -16.0)
+
+
+## 找「脚下这段路」：离自己最近的道路点 + 这一段的方向，再挑出要挡的一侧。
+## 火翼蝠魔是直线飞行的，未必踩在路上；墙必须立在路上才挡得住两侧塔位，
+## 所以取最近路点，而不是直接用自己的坐标。返回 {} 表示这一刻不适合放墙。
+func _fire_wall_spot() -> Dictionary:
+	if path_world.size() < 3:
+		return {}
+	var best := -1
+	var best_d := INF
+	for i in range(1, path_world.size()):
+		var p: Vector3 = path_world[i]
+		var d := Vector2(p.x - global_position.x, p.z - global_position.z).length_squared()
+		if d < best_d:
+			best_d = d
+			best = i
+	var road_range := float(EnemyData.FIREWALL_ROAD_RANGE)
+	if best < 0 or best_d > road_range * road_range:
+		return {}
+	var prev: Vector3 = path_world[maxi(best - 1, 0)]
+	var next: Vector3 = path_world[mini(best + 1, path_world.size() - 1)]
+	var along := Vector3(next.x - prev.x, 0.0, next.z - prev.z)
+	if along.length() < 0.0001:
+		return {}
+	along = along.normalized()
+	var center: Vector3 = path_world[best]
+	# 垂直于道路的法线：wall.blocks_tower() 用 side.dot(rel) 的符号区分「被挡的那一侧」
+	var normal := Vector3(-along.z, 0.0, along.x)
+	var half := float(EnemyData.FIREWALL_LENGTH) * 0.5
+	var reach := float(EnemyData.FIREWALL_TOWER_RANGE)
+	var dead := float(EnemyData.FIREWALL_SIDE_DEADZONE)
+	var pos_n := 0
+	var neg_n := 0
+	for t in get_tree().get_nodes_in_group("towers"):
+		if t == null or not is_instance_valid(t):
+			continue
+		var tp: Vector3 = t.global_position
+		var rel := Vector3(tp.x - center.x, 0.0, tp.z - center.z)
+		if absf(rel.dot(along)) > half:
+			continue
+		var perp := rel.dot(normal)
+		if absf(perp) > reach or absf(perp) <= dead:
+			continue
+		if perp > 0.0:
+			pos_n += 1
+		else:
+			neg_n += 1
+	if pos_n == 0 and neg_n == 0:
+		return {}
+	# 挡塔多的那一侧；两边一样多时取 normal 正向（俯视下的同一个方向，行为稳定）
+	var side := normal if pos_n >= neg_n else -normal
+	return {"center": center, "along": along, "side": side}
+
+
+## 火墙挂到 Main 下的独立容器：它比这一波活得久（收波时统一清），
+## 不能跟着 enemies_root 一起被清场 —— 否则最后一波收尾时墙会瞬间消失。
+func _fire_wall_host() -> Node:
+	var par := get_parent()
+	if par == null:
+		return null
+	var main := par.get_parent()
+	if main == null:
+		return par
+	var host := main.get_node_or_null("FireWalls")
+	if host == null:
+		host = Node3D.new()
+		host.name = "FireWalls"
+		host.process_mode = Node.PROCESS_MODE_PAUSABLE
+		main.add_child(host)
+	return host
+
 
 ## 套冰甲：已有的不叠加，只把数值补到更高、时长刷新。
 ## 护盾量由调用方按「挨打那只怪的最大生命」算，所以它能跟着波次血量成长。
@@ -1713,7 +2330,7 @@ func take_damage(amount: float, crit: bool = false, show_number: bool = true,
 		element: String = "") -> bool:
 	# 潜在冰下的碎冰者 / 霜崽、和大首领迷雾里的敌人：不光锁不上，溅射、链式、持续伤害也一律免掉 ——
 	# 「打不到」和「打得到但伤害为 0」在玩家眼里是两回事，这里必须是前者。
-	if _dying or _rolled or _swimming or _in_fog:
+	if _dying or _rolled or _swimming or _in_fog or is_lava_boss_immune():
 		return false
 	# 破甲先扣护甲，易伤再放大伤害：两个都只影响「这一次命中之后」的攻击
 	var eff_armor := maxf(armor - _armor_break, 0.0)
@@ -1757,7 +2374,7 @@ func take_damage(amount: float, crit: bool = false, show_number: bool = true,
 
 ## 无视护甲的真实伤害（中毒的结算入口）：护甲只挡「被打」的部分，挡不住毒性
 func _take_raw(amount: float) -> void:
-	if _dying or _swimming or _in_fog:
+	if _dying or _swimming or _in_fog or is_lava_boss_immune():
 		return
 	hp -= amount
 	_update_bar()
@@ -1767,7 +2384,7 @@ func _take_raw(amount: float) -> void:
 
 func apply_slow(factor: float, time: float) -> void:
 	# 冰下打不到，自然也挂不上减速：不然波纹圈里的暗影会莫名其妙变蓝
-	if _dying or _swimming or _in_fog:
+	if _dying or _swimming or _in_fog or is_lava_boss_immune():
 		return
 	# 首领的减速抗性：一次减速最多只能削到 slow_cap，冰塔不能把它冻成不动靶子
 	factor = minf(factor, slow_cap)
@@ -1792,7 +2409,7 @@ func speed_mul() -> float:
 ## 例：冰塔 -22%（slow_factor 0.78）+ 泥潭 -16%（slow_extra 0.84）→ 实际 0.655 倍速。
 ## 走的是独立乘区，所以不会被 apply_slow 的「取更强」逻辑吞掉。
 func apply_extra_slow(factor: float, time: float) -> void:
-	if _dying or _in_fog:
+	if _dying or _in_fog or is_lava_boss_immune():
 		return
 	var f := clampf(factor, 0.0, 0.9)
 	slow_extra = minf(slow_extra, 1.0 - f)
@@ -1817,7 +2434,7 @@ func is_shocked() -> bool:
 
 ## 闪电塔命中时挂上感电标记
 func apply_shock(duration: float) -> void:
-	if _dying or _swimming or _in_fog:
+	if _dying or _swimming or _in_fog or is_lava_boss_immune():
 		return
 	_shock_timer = maxf(_shock_timer, duration)
 	_update_tint()
@@ -1852,7 +2469,7 @@ func _heal_aura() -> void:
 
 ## 燃烧：喷火塔施加的持续伤害
 func apply_dot(dps: float, duration: float) -> void:
-	if _dying or _swimming or _in_fog:
+	if _dying or _swimming or _in_fog or is_lava_boss_immune():
 		return
 	_dot_dps = maxf(_dot_dps, dps)
 	_dot_timer = maxf(_dot_timer, duration)
@@ -1862,7 +2479,7 @@ func apply_dot(dps: float, duration: float) -> void:
 
 ## 中毒（强化卡「淬毒弹头」）：每秒伤害，**无视护甲**
 func apply_poison(dps: float, duration: float) -> void:
-	if _dying or _swimming or _in_fog:
+	if _dying or _swimming or _in_fog or is_lava_boss_immune():
 		return
 	_poison_dps = maxf(_poison_dps, dps)
 	_poison_timer = maxf(_poison_timer, duration)
@@ -1872,7 +2489,7 @@ func apply_poison(dps: float, duration: float) -> void:
 
 ## 流血（强化卡「放血锋刃」）：每秒伤害，吃护甲减免，但基础值更高
 func apply_bleed(dps: float, duration: float) -> void:
-	if _dying or _swimming or _in_fog:
+	if _dying or _swimming or _in_fog or is_lava_boss_immune():
 		return
 	_bleed_dps = maxf(_bleed_dps, dps)
 	_bleed_timer = maxf(_bleed_timer, duration)
@@ -1891,7 +2508,7 @@ func is_bleeding() -> bool:
 ## 破甲（强化卡「破甲弹头」）：临时削掉一部分护甲，对护盾怪 / 重甲收益最大。
 ## 用 maxf 而不是累加 —— 同一批塔互相刷新，不该因为射速高就无限叠。
 func apply_armor_break(amount: float, duration: float) -> void:
-	if _dying or _in_fog:
+	if _dying or _in_fog or is_lava_boss_immune():
 		return
 	_armor_break = maxf(_armor_break, amount)
 	_armor_break_timer = maxf(_armor_break_timer, duration)
@@ -1899,7 +2516,7 @@ func apply_armor_break(amount: float, duration: float) -> void:
 
 ## 易伤（强化卡「易伤标记」）：受到的所有伤害提高，同样取最大值不叠加
 func apply_vuln(amount: float, duration: float) -> void:
-	if _dying or _in_fog:
+	if _dying or _in_fog or is_lava_boss_immune():
 		return
 	_vuln = maxf(_vuln, amount)
 	_vuln_timer = maxf(_vuln_timer, duration)
@@ -1910,7 +2527,11 @@ func apply_vuln(amount: float, duration: float) -> void:
 ## 冰面不透明，水下这只只能靠冰面上的波纹圈 / 冰下暗影读位置；
 ## 雾里的则彻底看不见 —— 只有当它走出雾、`_in_fog` 翻回 false 才重新进入可选目标列表。
 func is_hidden() -> bool:
-	return (cloak and _cloaked) or _rolled or _swimming or _in_fog
+	# 熔心之主平时不可被锁定（充能阶段无敌），只有水晶能量爆发后的眩晕窗口才显形
+	if kind == Kind.VOLCANO_BOSS and not _volcano_stunned:
+		return true
+	# 破浆而出期间整只沉在湖面下：看不见，也不该被塔隔着一层岩浆锁定
+	return (cloak and _cloaked) or _rolled or _swimming or _in_fog or _emerge_left > 0.0
 
 
 ## 迷雾进出检测：每 FOG_CHECK_INTERVAL 秒查一次团雾，状态变化时才改显隐
@@ -1971,6 +2592,17 @@ func release_rolled(pos: Vector3) -> void:
 func _update_tint() -> void:
 	if _mat == null:
 		return
+	if kind == Kind.VOLCANO_BOSS:
+		_apply_lava_boss_tint()
+		return
+	if _lava_shocked:
+		# 被 boss 的眩晕波及：冰蓝常亮，和 boss 眩晕显形同色
+		_mat.albedo_color = Color(0.62, 0.92, 1.0)
+		_mat.emission = Color(0.45, 0.85, 1.0)
+		_mat.emission_energy_multiplier = 0.85
+		if cloak:
+			_apply_cloak_visual()
+		return
 	if slow_timer > 0.0:
 		if _dot_timer > 0.0:
 			# 冰火两重天：又冻又烧 → 泛白，提示喷火塔正在吃联动加成
@@ -2022,6 +2654,28 @@ func _update_tint() -> void:
 			_apply_cloak_visual()
 
 
+## 熔心之主的状态配色：平时骨白 + 熔火橙（宝石/眼窝/熔岩纹脉动）、
+## 眩晕显形转冰蓝（和水晶能量同色）、二阶段压成暗红狂热
+func _apply_lava_boss_tint() -> void:
+	if _lava_model != null and is_instance_valid(_lava_model):
+		LavaBossModel.apply_state(_lava_model, _volcano_stunned, _enraged)
+		return
+	if _mat == null:
+		return
+	if _volcano_stunned:
+		_mat.albedo_color = Color(0.55, 0.88, 1.0)
+		_mat.emission = Color(0.45, 0.85, 1.0)
+		_mat.emission_energy_multiplier = 1.5
+	elif _enraged:
+		_mat.albedo_color = Color(0.95, 0.16, 0.05)
+		_mat.emission = Color(1.0, 0.28, 0.06)
+		_mat.emission_energy_multiplier = 1.15
+	else:
+		_mat.albedo_color = _tint_base
+		_mat.emission = Color(1.0, 0.36, 0.08)
+		_mat.emission_energy_multiplier = 0.65
+
+
 ## 隐身怪：根据当前隐身状态调整身体透明度与血条可见性
 func _apply_cloak_visual() -> void:
 	if _mat != null:
@@ -2059,8 +2713,17 @@ func _die() -> void:
 	# 雪人王死在滚雪球途中：先把球里的怪放出来，否则它们会永远卡在无敌状态
 	if _roll_state != 0:
 		_release_roll()
+	if kind == Kind.VOLCANO_BOSS:
+		# 首领倒下：还在手里 / 半空中的岩浆团一并取消（塔不再被误毁）
+		_cancel_lava_throws()
+		remove_from_group("lava_boss")
 	GameState.add_gold(reward)
 	GameState.on_kill()
+	# 非首领的小怪被击杀 → 给场上的熔心之主充能（水晶能量）
+	if not is_boss():
+		for b in get_tree().get_nodes_in_group("lava_boss"):
+			if b != null and is_instance_valid(b) and b != self:
+				b.notify_minion_killed()
 	remove_from_group("enemies")
 	if _bar_root != null:
 		_bar_root.visible = false

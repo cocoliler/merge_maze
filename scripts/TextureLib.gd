@@ -47,10 +47,11 @@ const SLOTS := [
 	"fx_frost_trail_0", "fx_frost_trail_1",
 	# 变异「霜环」铺在地面上的冰雾（圆形平铺，方形画布、雾团居中、四周透明）
 	"fx_frost_fog",
+	# 熔心之主二阶段抓取掷出的岩浆团是程序化 3D 造型（scripts/LavaBlob.gd），不再占用贴图槽位
 	"enemy_grunt", "enemy_runner", "enemy_tank", "enemy_boss",
 	"enemy_flyer", "enemy_shield",
-	# 原画精灵槽位已停用：霜崽 / 雪人王都改成程序化 3D 造型
-	# （scripts/FrostlingModel.gd / scripts/SnowkingModel.gd），enemy_*.png 仅作设计参考。
+	# enemy_* 槽位保留给仍走程序化几何的敌人（隐身怪等）做可选贴图换皮；
+	# 霜崽 / 雪人王 / 霜松等已改成程序化 3D 造型（FrostlingModel / SnowkingModel / PineBossModel）。
 ]
 
 static var _index := {}        # 小写槽位名 -> 完整路径

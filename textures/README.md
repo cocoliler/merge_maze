@@ -15,11 +15,10 @@
 | 文件 | 用在哪 | 缺了会怎样 |
 | --- | --- | --- |
 | `tower-round-base.glb` | 所有塔的底座 | 塔直接从地面堆起 |
-| `tower-round-bottom-a/b/c.glb` | 塔底层（随等级换造型） | |
-| `tower-round-middle-a/b/c.glb` | 塔中层 | |
-| `tower-round-top-a/b/c.glb` | 塔上层 | |
-| `tower-round-roof-a/b/c.glb` | 塔屋顶（Lv4+ 才装） | |
-| `tower-round-crystals.glb` | 塔顶水晶（Lv5 装饰） | |
+| `tower-round-bottom-a/b.glb` | 塔底层（Lv.1~2 用 a、Lv.3 用 b） | |
+| `tower-round-middle-a/b.glb` | 塔中层（Lv.1 用 a、Lv.2~3 用 b） | |
+| `tower-round-top-a/b.glb` | 塔上层（Lv.1~2 用 a、Lv.3 用 b） | |
+| `tower-round-crystals.glb` | 满级（Lv.3）塔顶水晶 | |
 | `weapon-ballista.glb` | 箭塔顶武器 | |
 | `weapon-cannon.glb` | 炮塔顶武器 | |
 | `weapon-turret.glb` | 冰塔顶武器 | |
@@ -31,7 +30,7 @@
 **规则**：
 
 - 三种塔靠「顶部武器 + 整体色调」区分：箭塔原色、炮塔偏橙、冰塔偏蓝（`Tower.KIND_TINT`）。
-- 5 个等级靠「部件造型 a→b→c + 是否装屋顶/水晶」区分（`Tower.LVL_PARTS`）。
+- 3 个等级靠「部件造型 a→b + 满级装水晶」区分（`Tower.MAX_LEVEL = 3`、`Tower.LVL_PARTS`）。
 - 部件的堆叠高度是**运行时用 AABB 算出来的**，所以替换成任意 GLB 都能自动对齐，不用改代码。
 - 加模型后**要让 Godot 导入一次**（打开编辑器，或命令行 `--import`）。
 - 想换成别的模型：只要保持文件名不变（或改 `ModelLib.DIR` 与对应引用），任何 GLB 都能用。
@@ -83,7 +82,6 @@
 | `enemy_boss.png` | 首领 | 256×256 | |
 | `enemy_flyer.png` | 飞行怪 | 128×128 | |
 | `enemy_shield.png` | 护盾怪 | 128×128 | |
-| `enemy_frostling.png` | 霜崽（冰原小怪） | 128×128 | **已停用**：霜崽改成程序化 3D 造型（`scripts/FrostlingModel.gd`），这张 png 只作设计参考 |
 
 > 敌人贴图是直接包在球体/立方体上的，**没有 UV 展开**：图案会被拉伸。
 > 所以适合「对称、无方向性」的图案（图腾、脸、条纹、能量纹），不适合写实照片。

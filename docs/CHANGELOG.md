@@ -5,6 +5,727 @@
 
 ---
 
+## 2026-12-24（四）基地水晶改成封面图同款「水晶圣所」，配色随地图切换
+
+**需求**：「水晶也改成封面图里这样，随着地图改变而变颜色」。
+
+**做法**
+
+- `scripts/MapDefs.gd`：每张地图新增 `crystal` 配色字段 `{main, light, deep, accent, glow}`
+  （文件头地图字段文档同步）：
+  - `rift` 青绿主晶 + 浅青泛光（`main 0.30,0.95,0.82` / `glow 0.35,0.95,0.88`）；
+  - `frost` 冰蓝主晶 + 金色高光（`main 0.40,0.82,1.0` / `accent 1.0,0.80,0.30`）；
+  - `volcano` 琥珀主晶 + 紫晶点缀（`main 1.0,0.62,0.18` / `accent 0.68,0.38,1.0`）。
+- `scripts/GameGrid.gd`：
+  - `_build_home()` 不再用单根 `detail-crystal-large`，改成程序化「水晶圣所」：
+    `_build_crystal_pedestal()` 两级八角石台（取地图 `palette.rock` 压暗 / 提亮）+ 点缀色金边束带 +
+    顶面发光法阵圆盘；`_add_crystal_spire()` 用六棱柱身 + 六棱锥尖拼水晶柱，中央 1 根最高
+    （`CRYSTAL_TOP_LOCAL = 1.95`），第二圈 4 根中柱、第三圈 5 根矮晶按角度向外倾斜，
+    亮晶 / 暗晶 / 主晶 / 点缀色混搭；整个水晶簇挂在 `_crystal` 下缓慢旋转（0.45 rad/s）+ 轻微浮动
+    （原点 `CRYSTAL_BASE_Y = 0.62`，振幅 0.05），基座不转；
+  - `_crystal_palette()` 读 `map_def.crystal`（缺省回退青蓝）；`_crystal_mat()` 自带发光 + 边缘光；
+  - 底座光环、OmniLight 颜色改为 `_crystal_glow`；`crystal_energy_pulse / crystal_burst_fx`
+    原本写死的蓝色特效改用 `_crystal_glow / _crystal_accent`，随地图变色；
+  - 血条高度改为常量 `CRYSTAL_BASE_Y + CRYSTAL_TOP_LOCAL + 0.50 = 3.07`（不再乘旧模型高度）；
+  - 霜渊的装饰性冰晶群 `_build_crystal()` 也改用地图 `crystal` 配色（原来写死冰蓝）。
+
+**验证**（Godot 4.7.2）
+
+- 无头逐图构建 `GameGrid`：三张图 `_crystal != null`、`_crystal_glow / _crystal_accent` 分别为
+  青绿 / 冰蓝+金 / 琥珀+紫，`Home` 子节点数 9、`bar_y = 3.07` 一致。
+- 非无头实机渲染 1280×720 截图逐张目检（临时 `_tmp_shot.*` / `_tmp_crystal_*.png` 已删）：
+  三张图水晶簇 + 石基座 + 金边 + 法阵清晰，配色符合封面，无穿模 / 浮空错位。
+- 默认启动、`--map=frost`、`--map=volcano`、`--soak=10` 均无报错；`smoke_test.tscn` →
+  `SMOKE RESULT = PASS`；`read_lints` 0 诊断。
+
+---
+
+## 2026-12-24（四）新增独立开始页面 `scenes/Title.tscn`（Dead Cells 式排版）
+
+**需求**：「另加一个页面用来开始游戏」→ 补充「UI 排版类似 Dead Cells，背景用三个关卡的风格，
+可以自由选择切换，但**无法选择关卡，只能从第一关打起**」。
+
+**做法**
+
+- 新建三张关卡氛围背景（ImageGen，`textures/title/title_rift.png` / `title_frost.png` /
+  `title_volcano.png`，各含 `.import`），对应裂谷暮色峡谷、霜渊冰湖洞窟、炎龙熔岩湖；
+  构图都把左侧留暗给菜单，无文字 / logo。
+- 背景改成**像素风**，并按反馈多次迭代（去糊 + 城堡换水晶 + 满幅铺屏）：
+  - 第一版 400×225 像素格 + 48 色抖动量化的图在 1080p 下放大后显得糊；
+  - 随后用 ImageGen 编辑把三张图里的城堡换成**巨大的发光水晶圣所**，但 800×450→1600×900
+    的图在 1920×1080 画布上被 `cover` 再放大 1.2×，且方形编辑图裁 16:9 后构图偏紧；
+  - 最终版用 ImageGen **直接按 16:9 重新生成高清像素画**（`aspect_ratio=16:9`、2K → 2688×1536，
+    临时文件 `_tmp_title_gen/*_hd.png` 用完即删）：三张都是水晶圣所 + 石基座、无城堡，
+    左侧保留暗区给菜单；
+  - 不再把图压成 960×540 像素格再 2× 放大（像素块太大、观感像被放大），也不裁切、不缩放、
+    不量化：按反馈「别裁剪，直接放入」，直接把生成原图的完整副本（2000×1143，RGBA 但
+    alpha 全 255，取自会话 blob 缓存 `e9/74/f1`）原样复制为 `textures/title/title_*.png`；
+  - `TitleUI.gd` 的 `bg` 最终改为 `stretch_mode = STRETCH_KEEP_ASPECT_CENTERED`：整张图等比
+    完整显示，永不裁切（原图 1.75 比例放进 16:9 画布，左右各留约 15px 深色底
+    `ColorRect(0.01, 0.015, 0.03)`）。此前试过 `KEEP_CENTERED`、`COVERED` 铺满（会裁边），均按反馈撤换；
+    并去掉 `texture_filter = NEAREST` 覆盖（窗口小于贴图时用线性过滤避免锯齿）；
+  - `--import` 重新导入三张覆盖后的 PNG。
+- `scripts/TitleUI.gd` 按参考图重排：
+  - 左上大标题「终焉水晶」+ 金色描边副标题飘带；
+  - 左侧竖排菜单「开始游戏 / 操作说明 / 退出游戏」（原「背景风格」项已按反馈删除，菜单只剩 3 项），
+    选中项蓝色横条高亮，↑↓ 或 W/S 切换、Enter 确认；操作说明是独立弹层，ESC / Enter 返回；
+  - 最底部居中一行 `◀ 背景名 ▶` 左右箭头切换三张背景（无缩略图、无说明文字），
+    ←/→ 或 A/D 键同效；
+  - 左侧叠一层横向黑色渐变，保证亮背景（裂谷黄昏）下菜单依然可读。
+  - 按反馈删掉了右侧背景风格卡片（含缩略图与说明）、左下角版本说明文字、右下角播放按钮。
+  - 按截图反馈把首页 UI 整体放大一档：标题 76→96px、副标题飘带 15→21px、菜单按钮
+    286×44→420×64（字号 20→34）、底部切换箭头 44×40→62×60 / 背景名 17→27px、
+    操作说明弹层 600×420→760×580（正文 15→22px、返回按钮字号 26）。
+- **关卡不可选**：`bg_idx` 只决定背景贴图，`_start_game()` 固定写
+  `MapDefs.pending_id = MapDefs.DEFAULT_ID`，完全不读 `bg_idx`；同时清空
+  `GameState.carried_buffs / carried_cards`（从标题页开局是新的一局）。
+  战斗中通关后「前往下一张地图」仍由 `Main.go_to_next_map()` 直连主场景，保住遗物跨关累积。
+- `project.godot`：`run/main_scene = "res://scenes/Title.tscn"`；
+  `README.md` 操作表与文件结构树同步；`GameUI.gd` / `Main.gd` 保持原样。
+- 按反馈「一整张图片都放入，不要调整」曾把 `window_width_override / window_height_override`
+  临时改为 1920×1080 并同步 `Main._toggle_fullscreen()`；随后用户要求「进去不要全屏」，
+  已**改回 1600×900 窗口模式**（默认 `window/size/mode` 即窗口，不设全屏）。窗口 1600×900 与画布
+  1920×1080 同为 16:9，配合 `bg = STRETCH_KEEP_ASPECT_CENTERED` 整张图等比完整显示、无裁切无黑边。
+- 测试兼容：无头模式 / `--soak` / `--skip-title` 在 `_ready()` 延迟直达主场景，
+  `--show-title` 强制停留标题页；`--map=<id>` 仍只由 `Main` 解析供开发调试，UI 不暴露选关。
+
+**验证**（Godot 4.7.2 无头）
+
+- `--show-title`：菜单 3 项「▸ 开始游戏 / 操作说明 / 退出游戏」、默认 `title_rift.png` /
+  标签「裂谷 · 暮色」、贴图 2000×1143、`bg.stretch_mode = 5 (KEEP_ASPECT_CENTERED)`、
+  `bg.texture_filter = 0`（默认线性）；`_shift_bg` 依次切到
+  `title_frost.png` /「霜渊 · 冰窟」→ `title_volcano.png` /「炎龙 · 熔心」→ 循环回 `title_rift.png`；
+  操作说明面板正常开关。
+- 背景停在「炎龙 · 熔心」时点「开始游戏」，主场景日志为
+  `[Main] 地图 rift（裂谷 · 守誓台）：2 条路线 / 17 个布防台` —— 确认背景切换不影响开局关卡。
+- `--import` 退出 0（重新导入三张新背景）；默认无头启动、`--map=frost`、`--map=volcano`、
+  `--soak=20`、`--show-title --quit-after 30` 均无报错退出 0；`smoke_test.tscn` →
+  `SMOKE RESULT = PASS`；`--editor --quit` 扫描无报错；`read_lints` 0 诊断。
+- 高清像素画终图（1920×1080）三张逐张 1:1 目检：细节锐利、无糊无噪点、整幅完整、水晶圣所无城堡残留、
+  无文字 / 水印，左侧够暗可放菜单；临时生成目录 `_tmp_title_gen/` 已删除。
+- 背景显示复验：`bg.stretch_mode = 5 (KEEP_ASPECT_CENTERED)`，贴图 2000×1143、
+  `bg.texture_filter = 0`（默认）、菜单仍 3 项；无头启动与 `--show-title` 均无报错。
+- 背景原始大小显示复验：`bg.stretch_mode = 3 (KEEP_CENTERED)`，贴图 1600×900、菜单仍 3 项；
+  无头启动与 `--show-title` 均无报错。
+
+**踩的坑**
+
+- 第一版做成了 `GameUI` 里的全屏遮罩，用户要的是「另加一个页面」，已整体回退
+  （`GameUI.gd` / `Main.gd` 恢复原状）再改成独立场景。
+- 标题页在 `_ready()` 里直接调 `change_scene_to_file()` 会报
+  `Parent node is busy adding/removing children, remove_child() can't be called at this time`，
+  必须 `call_deferred("_start_game")` 延后到当前帧子节点添加结束。
+- 菜单按钮与底部箭头按钮都设 `focus_mode = FOCUS_NONE`，避免按钮抢走 Enter 导致
+  `_unhandled_input` 的菜单确认逻辑被吞或重复触发；菜单选中态由 `menu_idx` 自己管。
+- 第二版按反馈删掉右侧背景卡片 / 左下说明 / 右下播放按钮，改成最底部纯文字 `◀ 名称 ▶` 箭头切换：
+  第一版把「背景风格」做成了带缩略图和两行说明的卡片，用户实际想要的是不占视觉重心的极简切换；
+  并且切换放到全屏最底部，才不会和左侧菜单抢注意力。
+- 无头环境 `get_viewport().get_texture()` 为 null，截不了图；改用节点状态 + 按钮信号验证流程。
+- 背景“更像素、符合游戏风格”的做法：先用像素画提示词让 ImageGen 直接出高清像素画（2K 16:9），
+  再整张等比缩到画布尺寸 1920×1080 + 256 色不抖动量化即可，清晰且无黑边、无裁切。
+  中间文件（`_px` / `_crystal` / `_169` / `_hd`）用完即删，否则留在 `textures/title/` 会被工程一并导入。
+- 图像编辑（带参考图）返回的是 2048×2048 方形图，文生图才能要到 16:9；但文生图 2K 档实际是
+  2688×1536（7:4，比 16:9 略窄 1.5%），硬裁掉上下 24px 或压成低分辨率像素格再放大都不划算，
+  直接非均匀缩到 1920×1080 即可（1.5% 形变肉眼不可见，且保住整张图）。
+- 用户说「放太大、按原有大小」本意是背景像素被拉糊了，不是要居中留黑边；改成 `KEEP_CENTERED`
+  后被明确否定「不是我要的，要全充满」；压成 960×540 像素格再 2× 最近邻放大也被嫌像「放大了」。
+  最终做法：**保持 `COVERED` 满屏 + 高清原图整张缩到 1920×1080**，不二次像素放大、不裁切、不留边。
+
+---
+
+## 2026-12-24（四）第二 / 三关加难度：地图级血量倍率补偿跨关遗物
+
+**需求**：「遗物变成跨大关卡保留，所有第二关或者第三关的关卡应该稍微难一点」。
+
+**为什么**
+
+- 遗物在第 5 / 10 波结束三选一、且随 `GameState.carry_relics()` 带到下一张大关卡；
+  进霜渊时玩家已带 2 张永久增益，进炎龙洞穴时已带 4 张，而三张图原本共用同一套波次血量曲线，
+  后两关反而越打越轻松。
+- 只补**血量**，不动出怪间隔 / 波次构成：炎龙洞穴已经有熔岩喷发永久封塔位和熔心之主拆塔，
+  再叠出怪节奏容易从「稍微难一点」变成劝退；血量系数直接对冲遗物的伤害 / 攻速增益，
+  而且以后想调难度只改一个数字。
+
+**改动**
+
+- `scripts/MapDefs.gd`：新增 `hp_mul` 字段说明，霜渊 `"hp_mul": 1.15`、炎龙洞穴 `"hp_mul": 1.30`，
+  裂谷不配（缺省 `1.0`，第一关保持原难度）。
+- `scripts/Waves.gd`：`hp_scale(wave, opts = {})` 在原有线性成长上乘 `opts.get("hp_mul", 1.0)`。
+- `scripts/Main.gd`：`_wave_opts()` 从 `grid.map_def` 读出 `hp_mul` 塞进 opts；
+  四处生成入口（普通出怪 / 熔心之主 / 熔心之主召唤小怪 / `debug_spawn_at`）统一改为
+  `Waves.hp_scale(GameState.wave, _wave_opts())`，避免召唤物和首领漏乘系数。
+- `smoke_test.gd`：新增三张图的 `hp_mul` 与第 10 波 `hp_scale` 断言（1.0 < 1.15 < 1.30）；
+  顺手把「现役的 6 种塔」写死注释改成通用表述（当前工程是 7 种塔，含矿工塔）。
+
+**验证**（Godot 4.7.2 无头）
+
+- `smoke_test.tscn` → `SMOKE RESULT = PASS`；第 10 波血量系数：裂谷 7.75 / 霜渊 8.9125 / 炎龙 10.075。
+- 三张图各实例化主场景 120 帧退出 0，无 `SCRIPT ERROR / Parse Error`。
+- 实际生成 1 只第 5 波小兵核对 `max_hp`：裂谷 248.0、霜渊 285.2、炎龙 322.4
+  （基础 62 × 波次 ×4.0 × 地图倍率），与计算值逐项一致。
+
+**踩的坑**
+
+- `Waves.hp_scale()` 在 `Main.gd` 有四个调用点，漏掉任何一个都会让首领或召唤物还是旧血量 ——
+  改完要全文搜一遍 `Waves.hp_scale`，别只改 `_spawn_next()`。
+- `MapDefs.hp_mul` 走 `Main._wave_opts()` 传进 `Waves`，所以 `GameUI` 的波次预告、`Waves.preview()`
+  和出怪代码天然共用同一份 opts，不必在 UI 里另算一套。
+
+---
+
+## 2026-12-24（四）补删残余未引用文件
+
+**背景**：12-16 已做过一轮「清理未被引用的文件」，本轮按代码字面引用 + 动态路径展开重新扫了一遍，
+找出四类漏网的死文件，共 16 个（每个 `.glb` / `.png` 连带 `.import` 成对删除）。
+
+**删除**
+
+- `textures/ui/play.png(.import)`：12-16「开始键重做」删了图标引用、改成程序化徽章，图片本体没跟着删。
+- `scenes/_ModelPreview.tscn`、`scenes/_TowerPreview.tscn`：12-16 已记过删除，之后被编辑器重新保存回磁盘；
+  主场景 `scenes/Main.tscn` 保留。
+- 部件堆叠回退里**永远到不了**的 Kenney 塔部件：`tower-round-bottom-c`、`tower-round-middle-c`、
+  `tower-round-top-c`、`tower-round-roof-a/b/c`（各含 `.glb` 与 `.import`）。
+  原因：`Tower.MAX_LEVEL = 3`，`Tower._build_stacked_body()` 只会取 `LVL_PARTS[0..2]`，
+  这三档只用 a/b 变体且屋顶位为空串；`roof-a/b/c` 是旧「Lv4+」设计的残留。
+  `tower-round-crystals` 在 Lv.3 的 `if level >= MAX_LEVEL` 分支里会加载，保留。
+
+**保留依据**
+
+- 模型：`models/towers/` 25 个 GLB 全部命中 `Tower._custom_model_path()` 的 7 种塔 × Lv.1~3 + 4 个变异后缀；
+  `models/enemies/` 10 个全部命中 `Enemy.slot_suffix()`；`models/kenney/` 剩下的 tile / detail / base / a,b 部件 /
+  武器 / `Textures/colormap.png` 全部可达。
+- 贴图：除 `play.png` 外所有 PNG 都被 `TextureLib` 的现役槽位或 `GameUI` 的 UI 路径实际读取。
+- 所有 `scripts/*.gd`、`tools/*.py`（生成器链互相导入）、`addons/`（启用的插件及其更新回滚备份）、
+  `smoke_test.gd/.tscn`、`docs/*`、`README.md` 均保留；`perf.log` 是 `Main.gd` 每次启动覆写的运行日志，不算死文件。
+
+**同步文档**：`textures/README.md` 模型槽位表删去 c 变体与屋顶行，等级说明改为 Lv.1~3 用 a/b + 满级水晶。
+
+**验证**：`--headless --import` 退出 0 无报错；`res://smoke_test.tscn` → `SMOKE RESULT = PASS`；
+`res://scenes/Main.tscn --quit-after 120` 无 `SCRIPT ERROR / Parse Error`。
+
+**踩的坑**
+
+- 按「文件名主干在代码里出现过」判断会误判：`play.png` 的主干 `play` 命中了 `Sound.play()` 与注释，
+  必须核对**完整路径**且**剥掉 GDScript 注释**才能发现它其实没被加载。
+- 反过来，`tower_miner_l1..3.glb` 在 11-27 那版是死文件，但当前工程已合入矿工塔（7 种塔），
+  动态路径 `tower_%s_l%d` 会拼出它们；删之前必须按**当前磁盘状态**展开动态路径，不能照旧清单删。
+- `.glb` 与 `.glb.import` 成对删，避免 Godot 启动时刷导入失败。
+
+---
+
+## 2026-12-16（三）移除四张遗物：战争税 / 加固城墙 / 贪婪契约 / 军械升级
+
+**需求**：「战争税、加固城墙、贪婪契约、军械升级先删了」。
+
+**做法**：
+
+- `data/CardData.gd` 从 `POOL` 删掉 `gold` / `life` / `greed` / `lvl` 四条，遗物池 29 → 25 张。
+- `scripts/Cards.gd` 删除对应的 `apply()` 分支；卡池注释同步为「第 5 / 10 波三选一」。
+- 顺手清掉随之失效的代码：`GameState.buffs` 与 `reset()` 里的 `gold_wave`（已无卡能授予），
+  `Main._end_wave()` 的收入只剩利息、`GameUI` 状态栏去掉「波次金币」显示，
+  `Main.upgrade_random_tower()`（只被「军械升级」调用）一并删除。`life_regen`（守夜人）仍保留。
+
+**验证**：`--headless --import` 无报错；`smoke_test.tscn` → `SMOKE RESULT = PASS`；
+临时场景确认 `Cards.POOL.size() = 25` 且四个 id 全部不在池中；火山图无头运行 300 帧无脚本错误。
+
+---
+
+## 2026-12-16（三）遗物只在第 5 / 10 波发放，并跨地图保留
+
+**需求**：「遗物改成第五波和第十波获得，并为跨地图保留」。
+
+**做法**（`scripts/Main.gd`、`scripts/GameState.gd`）：
+
+- 新增 `RELIC_WAVES := [5, 10]`，`_end_wave()` 只在第 5 / 10 波结束时 `Cards.offer(3, taken_cards)`；
+  其余波次不再弹三选一，但仍照常结算金币 / 守夜人回血 / 新解锁提示，并始终 `set_wave_busy(false)`。
+- 第 10 波是非无尽模式的通关波：先弹卡牌面板选完遗物，再弹通关面板。
+  新增 `_pending_end_after_cards`，在 `choose_card()` 里选完后触发 `ui.show_end()`，
+  避免最后一次三选一被通关界面吞掉。
+- 跨地图继承遗物：`GameState` 新增 `carry_relics()` / `take_carried_relics()`。
+  `Main.go_to_map()`（结算「前往下一张地图」和调试地图切换都走它）切场景前深拷贝 `buffs` 和
+  `taken_cards`；新场景 `_ready()` 里 `reset()` 之后取回并清空暂存区。
+  金币 / 生命 / 波次 / 塔照旧从零开始；「重新开始」不经过 `go_to_map()`，仍会彻底清空遗物。
+
+**验证**（Godot 4.7.2 无头）：`--headless --import` 无报错；`smoke_test.tscn` → `SMOKE RESULT = PASS`；
+临时场景逐项确认：第 4 波无卡牌面板、第 5 / 10 波有，第 10 波选完卡牌后通关面板出现，
+`carry → reset → take` 后 `damage=1.75` 与已拿卡牌计数 2 均保留、二次取回为空。
+临时测试场景 / 脚本已删除。
+
+---
+
+## 2026-12-16（三）火山图按标注精简布防台：4→3、2→1
+
+**需求**：截图红圈标注——左侧湖岸竖列 4 个布防台改成 3 个，底部水晶两侧各 2 个并排台各改成 1 个。
+
+**做法**（`scripts/MapDefs.gd`，只改火山图的 `slot_ban`）：
+
+- 左侧竖列是 `(5,7)/(5,9)/(5,11)/(5,13)`，其中 `(5,9)/(5,11)` 是 `slot_add` 点名补的两格；
+  保留它们，把最下的一格 `(5,13)` 加进 `slot_ban`，竖列变成 3 格。
+- 底部两对是左 `(10,15)/(11,15)`、右 `(15,15)/(16,15)`。覆盖模拟显示**保留外侧**的
+  `(10,15)/(16,15)`、ban 掉内侧 `(11,15)/(15,15)` 时路线格覆盖损失为 0；反过来保留内侧会丢 1 格覆盖。
+  所以按覆盖更优的方案 ban 内侧两格。
+- 火山图布防台总数 23 → 20，注释里的「34 → 23」同步改成「34 → 20」。
+
+**验证**：Godot 无头导出坐标确认左侧竖列只剩 `(5,7)/(5,9)/(5,11)`，底部只剩 `(10,15)/(16,15)`；
+覆盖模拟 `lost_cover=0`、喷发合法候选对 42 组（原 70 组，仍足够第 3 / 6 / 9 波各烧一对）。
+
+---
+
+## 2026-12-16（三）熔心喷发改为左右各烧一座布防台，并校验全线覆盖
+
+**需求**：「『熔心喷发』波次应该烧的是布防台，左右各烧一个，烧完之后必须保证没有打不到的地方」。
+
+**做法**（`scripts/Main.gd`，提示文案在 `scripts/MapDefs.gd`）：
+
+- 不再按「当前炮塔数量的 1/4」随机吞塔（`ERUPT_DIVISOR` 常量已删），改为只从**未封死的布防台**里，
+  以 `GameGrid.COLS/2` 为界，左半场和右半场各挑一座烧掉：台上有塔就走原来的 `_swallow_tower()` 连塔带台吞没，
+  空台则直接 `seal_slot()` + 轻喷发 + 常驻岩浆口。三次喷发（第 3 / 6 / 9 波）累计烧 6 个台。
+- **覆盖校验**：`_erupt_slot_pair()` 先算每个路线格能被哪些未封布防台打到（标准取箭塔基础射程 7.0，
+  即常规塔里最长的射程），再穷举左 × 右候选对，只接受「烧完之后原本打得到的格子仍至少有一座台能打到」的组合，
+  随机从中选一对。若找不到任何合格组合，则**不封台**，只放湖面喷发特效并提示玩家，绝不牺牲全线覆盖。
+- 踩过的坑：火山图有 9 个路线格本来就从任何布防台都够不到（入口 / 水晶边缘），
+  一开始做「所有路线格都必须被覆盖」的绝对校验，结果 110 个熔岩格 / 23 个布防台下 `valid_pairs=0`，
+  永远找不到合法组合。改成**相对覆盖**：只比较喷发前已经能打到的格子，才得到 70 组合法对，三次喷发都能通过。
+
+**验证**（Godot 4.7.2 无头）：`--headless --import` 无报错；`smoke_test.tscn` → `SMOKE RESULT = PASS`；
+临时场景在第 3 / 6 / 9 波各触发一次：每次恰好烧 2 座台、左右各一（`sides_ok=true`），
+且 `coverage_kept=true`（原本打得到的路线格喷发后仍打得到）；临时测试文件已删除。
+
+---
+
+## 2026-12-16（三）「熔心喷发」波次补上具体喷发特效
+
+**需求**：「『熔心喷发』波次的岩浆喷发要有具体的喷发特效」。原来只在湖面随机放三次普通重喷发，
+和普通破浆喷发看起来没区别，塔又瞬间消失，玩家不容易看出是整湖暴动。
+
+**做法**（`scripts/LavaEruption.gd`、`scripts/Main.gd`）：
+
+- `LavaEruption` 新增 `setup_wave(pos, s)` 波次专用模式：存活延长到 3.2 秒，
+  主火柱 5.2 高、围绕 6 根错峰副喷口、1.05 秒后一次二次爆发、9 条贴地发光裂缝、
+  30 颗抛得更高的熔岩球（落回湖面留下扩散溅痕）、8 团黑烟与更亮的闪光 / 火星。
+  普通破浆 / 塔位轻喷发保持原样，只是共用同一个脚本。
+- `Main._erupt_lava_if_due()` 改为把熔岩格洗牌后取 3 个**不重复**喷口（原来 `randi()` 可能重复叠柱），
+  交给新协程 `_play_lava_wave_fx()` 每 0.22 秒错峰爆开；只在第一柱标一次「熔心喷发!」
+  （三个喷口挨得近，逐个标字会叠成糊字），并触发 `_shake_camera()` 镜头震动。
+  震动只动 `Camera3D.h_offset/v_offset`，不碰 `cam_target`，不会抢走玩家平移 / 缩放的视角。
+- 吞塔 / 封塔位的玩法时序不变：仍然是开波瞬间先吞 1/4 炮塔，再放怪。
+
+**踩坑**：Godot 给重复命名的节点会自动改名（`LavaWaveEruption2/3`），临时测试里按名字精确匹配会少算喷口；
+应直接按脚本类型 `is LavaEruption` 统计。
+
+**验证**（Godot 4.7.2 无头 + 窗口渲染）：`--headless --import` 无报错；`smoke_test.tscn` → `SMOKE RESULT = PASS`；
+临时测试场景确认火山图 110 个熔岩格中取 3 个喷口，`ERUPT_TEST wave_fx = 3`；
+`--write-movie` 逐帧目视确认火柱 / 光环 / 裂缝 / 熔岩弹 / 火星清晰可见，场景无脚本错误。
+临时测试场景与预览帧已删除。
+
+---
+
+## 2026-12-16（三）熔心之主二阶段解控即出手 + 眩晕波及小怪
+
+**需求**：「第三章图的 boss 进入二阶段立即解除所有异常状态，放出技能；当 boss 眩晕时，小怪也被眩晕」。
+
+**做法**（`scripts/Enemy.gd`，数值在 `data/EnemyData.gd`）：
+
+- **二阶段解控 + 立即出手**：`_on_half_hp()` 的 `VOLCANO_BOSS` 分支先 `_clear_lava_status()`，
+  清掉减速 / 灼烧 / 感电 / 中毒 / 流血 / 破甲 / 易伤 / 冰甲（顺手清 `_ice_shield_timer`、`_shield_fx_cd`），
+  再 `_lava_boss_eruption()` 当场抓岩浆砸塔，冷却从 `LAVA_BOSS_ERUPT_INTERVAL` 起算。
+  原先的 `LAVA_BOSS_ERUPT_FIRST=2.5` 首次延迟常量已删（不再使用），提示文案同步改为「挣脱了所有异常状态并立刻掷出岩浆」。
+- **小怪连锁眩晕**：新增 `_lava_boss_stun_active()` —— 每帧直接查 `lava_boss` 组的 `is_lava_boss_stunned()`，
+  不逐只下发定时器；眩晕窗口里新刷出来的怪也会自动吃到，boss 醒来立刻恢复。
+  小怪在 `_process()` 里检测状态翻转：上冰蓝常亮 + 一圈冷光，眩晕期间直接 `return`（停移动 / 停技能 / 停状态结算），
+  `_lava_shocked` 在 `spawn()` 时重置。水晶爆发提示也改成「熔心之主和场上小怪一起被眩晕并显形」。
+
+**验证**（Godot 4.7.2 无头）：`--headless --import` 无报错；`res://smoke_test.tscn` → `SMOKE RESULT = PASS`；
+临时专项场景逐项确认：二阶段置 `enraged`、7 类异常状态计时全部归零、`_lava_throws` 当场生成、
+能量满后 boss 眩晕、小怪看到眩晕并进入 `_lava_shocked`、boss 醒后小怪恢复 —— `BOSS_TEST RESULT = PASS`。
+临时测试场景 / 脚本已删除。
+
+---
+
+## 2026-12-16（三）商店卡片换成真实塔模型 + 开始键重做
+
+**需求**：截图里的商店卡片还是卡通插画，和场上低模塔对不上；「开始第 1 波」按钮也太素。
+
+**做法**（全部在 `scripts/GameUI.gd`）：
+
+- **卡片立绘 → 实时 3D 预览**：`_shop_art()` 按塔类型加载 `models/towers/tower_<suffix>_l2.glb`，
+  用独立 `SubViewport`（`own_world_3d = true`、`UPDATE_ONCE`、128px 超采样）渲染；模型走
+  `ModelLib.aabb_of()` 归一化到 2.0 世界高、居中贴地、转 28° 三分之四视角，配暖冷双灯。
+  原先的 `SHOP_ART` 插画保留为 GLB 缺失时的回退，卡牌底纹上压一层暗底让亮面不糊。
+  `_shop_suffix()` 与 `Tower.kind_suffix()` 一一对应（箭 / 炮 / 矿 / 霜 / 雷 / 火 / 毒）。
+- **开始键**：删掉灰色 `play.png` 图标，改 `_build_wave_badge()` 程序化徽章——呼吸金色光晕
+  （Tween 循环）、深蓝圆盘 + 金边 + 内圈阴影、金色 `▶`、两颗 `✦/✧` 星点；按钮内加上下高光 /
+  暗边和一条循环流光。悬停 / 按下不再共用同一张底图，`_tinted_style()` 预生成着色贴图副本并缓存，
+  因为 `StyleBoxTexture` **没有 `modulate` 属性**（直接赋值会报运行时错误并中断样式覆盖）。
+- `wave_icon` 类型由 `TextureRect` 放宽为 `Control`，禁用态整体变暗的逻辑照旧。
+
+**验证**：`--headless --import` 无报错；`res://smoke_test.tscn` → `SMOKE RESULT = PASS`；
+`--write-movie` 窗口模式渲染 8 帧目视确认——7 张卡片均显示对应 3D 塔（含未解锁的灰化态），
+开始键徽章 / 流光 / 文字无错位或遮挡；渲染验证用临时 PNG 与裁剪脚本已删除。
+
+---
+
+## 2026-12-16（三）清理未被引用的文件
+
+**需求**：「把游戏里没用到的文件都删一下」。只删确认运行时 / 工具链都不再引用的文件，现役脚本、
+贴图槽位、模型与文档一律保留。
+
+**删除**：
+
+- 根目录临时物：`.tmp_slice_fog.py`、`_gen_docx_temp.ps1`、`tower_cannon_l_32.tscn`、`tower_cannon_l_33.tscn`。
+- 开发预览场景：`scenes/_ModelPreview.tscn`、`scenes/_TowerPreview.tscn`（主场景 `scenes/Main.tscn` 保留）。
+- 历史临时测试：`tests/test_tmp_turret.gd(.uid)`，空目录 `tests/` 一并移除。
+- 失效工具：`tools/extract_flame_field.py`、`tools/extract_flame_jet.py`（硬编码旧机 `C:\Users\ants\...` 路径）、
+  `tools/gen_frostling_sprite.py`、`tools/gen_snowking_sprite.py`、`tools/gen_preview_scene.py`、
+  `tools/art/`（`frostling_src.png`、`snowking_src.png` 及 `.import`）、`tools/__pycache__/`。
+- 停用原画：`textures/enemy_frostling.png(.import)`、`textures/enemy_snowking.png(.import)`（只作设计参考，不是贴图槽位）。
+- 未被引用的模型：`models/towers/dragon.glb(.import)`（`gen_tower_models.py` 调 `gen_dragon_model.build()`
+  在内存里取几何，不读该文件，运行时也没有路径拼到它）；`models/kenney/tile-crystal.glb`、
+  `detail-crystal.glb`、`detail-rocks.glb`（及 `.import`）。
+
+**保留依据**：
+
+- `tools/gen_dragon_model.py`、`gen_enemy_models.py`、`gen_tower_models.py`、`lowpoly_kit.py` 仍被生成器链引用
+  （`gen_dragon_model.py` 头部注释已改为「由 gen_tower_models 以模块方式导入」）。
+- 模型只保留 `Tower._custom_model_path()` / `Enemy._build_custom_body()` / `ModelLib.instance` 真正会加载的：
+  `tower_<kind>_l<level>.glb`（含 gale/pierce/split/twin 变异后缀）、`enemy_<suffix>.glb`（10 个全部在用）、
+  `tile` / `tile-rock` / `tile-tree` / `detail-crystal-large` / 部件堆叠回退用的 round 塔部件与武器，
+  以及被所有 Kenney GLB 引用的 `colormap.png`。
+- 所有 `scripts/*.gd` 都被引用或注册为全局类；`TextureLib.SLOTS` 与脚本里现役的槽位、`textures/ui/*` 全部保留。
+- `addons/godot_ai` 是启用的编辑器插件，`smoke_test.gd/.tscn`、`docs/*` 保留。
+
+**同步文档**：`README.md` 文件结构树去掉已删场景 / 工具 / 目录行；`textures/README.md` 删 `enemy_frostling.png` 行；
+`scripts/TextureLib.gd` 末尾注释改为「enemy_* 槽位保留给仍走程序化几何的敌人」；`.gitignore` 新增 `perf.log`。
+
+**踩坑**：删除 `scenes/_*Preview.tscn` 时连带把 `scenes/Main.tscn` 一起删了，靠
+`git checkout -- scenes/Main.tscn` 恢复。批量删文件前先 `git status` 核对清单，别按目录通配盲删。
+
+**验证**（Godot 4.7.2 无头）：`--headless --import` 退出 0 无报错；`res://smoke_test.tscn` → `SMOKE RESULT = PASS`；
+`--quit-after 300 -- --map=volcano` 启动无报错，TextureLib 正常加载现役贴图。
+
+---
+
+## 2026-12-16（三）全量音效降刺耳：压低基频、柔起音、噪声低通
+
+**需求**：「游戏的音效都太刺耳了，改一下」。
+
+**做法**（全部在 `scripts/Sound.gd`，程序化合成接口不变）：
+
+- **压低音高**：射击 760Hz → 420→230Hz 下滑「笃」声；命中 320Hz → 175+88Hz 闷鼓点；建塔 210Hz →
+  165→115Hz 落石声；出售 520→260Hz → 340→190Hz 下滑；开波由 180+270Hz 纯正弦 → 130.8/196/261.6Hz
+  慢起音号和弦；漏怪 620→240Hz → 392→196Hz；点击 980Hz → 460+230Hz 木质短音；金币 1320/1760Hz →
+  C5/E5（523/659Hz）柔起音「叮咚」；升级 520→780Hz 双音 → C4-E4-G4 三连上行钟音。
+- **消除噪声嘶声与削波**：爆炸 / 死亡原先直接用满幅白噪（叠加正弦还会超过 1.0 削波），改为两级低通
+  的棕噪（爆炸 520+180Hz、死亡 420Hz）+ 下滑低频正弦，峰值统一归一化到 0.5~0.62。
+- **统一软化**：新增 `_lowpass()` 一阶低通、`_finish()` 首尾 3~30ms 淡入淡出 + 峰值归一化、
+  `_swell_env()` 柔起音包络；每个音效都过一遍低通（850~1900Hz）；`play()` 增加全局 `MASTER_TRIM_DB=-2.0`，
+  保留调用方原有相对音量（-4~-16dB）。
+
+**验证**（Godot 4.7.2 无头）：波形自检 PASS —— 11 个音效全部生成成功，峰值 0.34~0.62（无削波）、
+RMS 0.08~0.15，主过零频率最高为金币约 587Hz（原 1320/1760Hz）与点击 422Hz（原 980Hz）；
+`--quit-after 180` 启动无脚本错误；临时自检脚本已删除。
+
+---
+
+## 2026-12-16（三）熔心之主摧毁炮台技能改版：抓岩浆团掷出（手会动）
+
+**需求**：「boss 的摧毁炮台技能还是改成抓一滩岩浆扔出去吧，手要会动」——替代当天早些时候的
+「召唤熔火翼龙扑击」表现，并保留二阶段周期毁 1~2 座塔、红圈预警不吃塔、首领倒下可取消的规则。
+
+**做法**：
+
+- **移除翼龙表现**：删除 `scripts/LavaDragon.gd`、`textures/fx_lava_dragon.png`（含 `.import`），
+  从 `TextureLib.SLOTS` 与 `textures/README.md` 去掉 `fx_lava_dragon` 槽位；历史记录保留在下方旧条目。
+- **新弹体 `LavaBlob`（`scripts/LavaBlob.gd`，`class_name LavaBlob`）**：程序化岩浆团——发光熔岩核
+  + 4 团圆鼓鼓的岩浆瘤 + 7 块半埋黑褐结壳 + 6 个亮黄熔芯斑点，自发光脉动；`hold_on()` 挂到手掌节点
+  （局部位置 `LavaBossModel.hold_point_local(s)`，半径 `blob_radius(s)=0.42*s`，弹出放大），
+  `launch()` 脱手后沿抛物线飞向目标（弧高按水平距离 `clamp(dist*0.22, 2.4, 6.5)`），飞行中翻滚、
+  放大、每 0.055s 撒火星拖尾；落地调用 `Main.destroy_tower_by_lava(t)`（额外补一层爆炸与闪光），
+  `cancel()` 供首领倒下时散成火星取消、不结算毁塔。没有模型时走 `appear_at()` 在首领上方成形回退。
+- **`LavaBossModel` 手臂改成可动骨架**：
+  - 新 `_build_arm()`：上臂 / 前臂 / 腕部金箍是可用 `_pose_segment()` 重新摆向的圆柱段，袖子裂纹作为
+    `followers` 跟着段刚性移动，肘部圆球、石拳 `HandR/HandL` 单独持有；静止时所有节点变换与旧静态手臂完全一致
+    （双拳仍撑在湖南侧岸地、掌底 y=0，实测 `_body_h≈9.23` 不变）。
+  - 新 `pose_arm(root, side, p, grab_t, release_t)`：按技能进度 p 用平滑关键帧摆动手节点姿态
+    （撑地 → 探进湖里下沉抓取 → 举到头顶侧上方 → 蓄力甩臂前掷 → 顺势下压 → 收回撑地），
+    再用两骨 IK 反算肘部并重新摆向上臂 / 前臂 / 金箍，手腕始终连在石拳上；`restore_arm()` / `clear_throws()`
+    立即恢复静止撑地；`get_hand()` / `hold_point_local()` / `blob_radius()` 供 Enemy 挂岩浆团。
+  - `animate()` 仍只负责头骨呼吸与发光脉动，手臂由 `pose_arm()` 单独驱动。
+- **`Enemy`（`scripts/Enemy.gd`）**：`_lava_dragons` 换成 `_lava_throws` 记录表
+  （`t / side / tower / target_pos / blob / grabbed / released`）。`_lava_boss_eruption()` 随机选 1~2 座塔、
+  照旧铺红圈与「岩浆来袭!」提示，按目标在首领左 / 右半场分配左手 / 右手（第二座避让同侧）；
+  `_tick_lava_throws(delta)` 推进每条时间线：`GRAB_TIME` 时生成 `LavaBlob` 挂到对应手掌、
+  `THROW_TIME` 时 `launch()` 脱手，期间每帧调 `LavaBossModel.pose_arm()` 摆臂；
+  全部完成后 `restore_arm()` 收手。`_cancel_lava_throws()` 在 `_die()` 时取消手里 / 半空的岩浆团并收回手臂。
+  `_tick_lava_throws()` 放在眩晕提前返回之前，水晶爆发时已经出手的岩浆团照常飞行结算。
+- **数值与文案**：`EnemyData` 新增 `LAVA_BOSS_GRAB_TIME=0.28`、`LAVA_BOSS_THROW_TIME=0.74`，
+  `LAVA_BOSS_ERUPT_WARN` 由 1.2 改为 1.5（抓取+举起+挥臂+飞行总时长，红圈相应 1.5s）；冷却 14s、
+  首次 2.5s、1~2 座不变。`Main.gd`、`MapDefs.gd`、`EnemyData.gd` 的提示与图鉴描述同步为
+  「伸手抓岩浆团砸塔 / 1.5 秒后随机摧毁 1~2 座塔」。
+
+**踩过的坑**：
+
+1. `arms` 字典在 build 循环里用 float 的 `sx`（1.0 / -1.0）做键，`get_hand(root, 1)` 用 int 查不到返回 null；
+   统一改成 `arms[int(sx)]`。
+2. 手臂不能只整体旋转：腕箍、袖子裂纹会与手脱节。改为「手节点关键帧 + 两骨 IK + 分段摆向」，
+   腕箍按当前肘→腕 68%~90% 重新插值，裂纹跟随段刚性坐标系，折臂时袖口仍贴着石拳。
+3. 熔岩湖面只比地面高约 0.07 世界单位，而石拳本身有 0.95s 高；抓取姿势必须把手下沉到湖心侧
+   （`scoop_p=(±1.94s, -0.52s, 2.08s)`）让半只石拳真正浸进熔岩，再举到 `(±2.48s, 1.42s, 1.52s)`
+   避开骷髅头，岩浆团在掌上局部 `(0, 0.92s, 0.18s)` 才不会悬空。
+4. `hold_on()` 要把岩浆团 `reparent` 到手掌，同时特效父节点仍是 `enemies_root`（`_fx_parent` 单独保存）；
+   否则 `Fx` 挂在手节点下会继承手的旋转 / 位移。`launch()` 再 `reparent` 回 `enemies_root` 并从当前全球位置起飞。
+5. 时间线进度用 Enemy 记录里的 `t`（跟 `GameState.running` 暂停），不要用始终自增的 `_volcano_t`，
+   否则暂停时手臂会继续摆、和未推进的投掷记录错位。
+6. 挥臂动作拉长了演出，预警从 1.2s 调到 1.5s；所有提示（火山图 hint、登场播报、图鉴描述）里的秒数要一起改。
+
+**验证**（Godot 4.7.2，`--headless` 集成测试 + 带渲染临时探针，临时文件与截图均已删除）：
+
+- `--headless --import` 注册 `LavaBlob` 无报错；
+- 无头集成测试 PASS：首领模型建立、`_body_h≈9.23`、`get_hand` 左右手位置正确；`pose_arm` 在
+  p=0.28 时手沉到 y≈-1.77（湖面下）、p=0.54 举到 y≈4.83、p=0.74 前掷，结束后精确回到静止位置；
+  二阶段触发后 0.36s 岩浆团挂在对应手掌节点下、0.81s 已脱手挂在 `enemies_root` 且塔未毁、
+  1.5s 后恰好毁掉对应数量塔并清空记录、双手回位；首领倒下时手里 / 半空的岩浆团全部取消、塔数不变且
+  `lava_boss` 组清空；
+- 带渲染探针逐帧截图目视：撑地 → 双臂探入熔岩湖 → 掌中抓起岩浆团 → 举到头部两侧 → 甩臂掷出 →
+  岩浆团带拖尾飞向红圈 → 落地爆炸毁塔、双手收回岸上，手臂/金箍/裂纹连接自然，未被 UI 遮挡；
+- `res://smoke_test.tscn` → `SMOKE RESULT = PASS`；无头启动 `--map=volcano` 900 帧无脚本错误。
+
+---
+
+## 2026-12-16（三）熔心之主模型改造：骷髅头长袍首领 + 撑在岸地上的双拳
+
+**需求**：用户提供参考图（画面中间双手撑地的骷髅头生物），要求最终 boss 模型「类似图中间的骷髅头生物，
+改造成 2.5D 与火山地形相符，并且手部也像图中一样放在陆地」，替代原先的程序化发光球体占位造型。
+
+**做法**：
+
+- **新模型 `LavaBossModel`（`scripts/LavaBossModel.gd`，`class_name LavaBossModel`）**：
+  - `build(s, body_mat)` 组装 `Center`（向 +X 偏 `0.30*s`，抵消 boss 格 `(13,7)` 世界坐标 x=-1 的偏心，
+    使主体对准湖心 x≈0）：暗红长袍/肩袖、胸/袖/拳上的低亮熔岩裂纹（独立 `fissure` 材质）、
+    骨白颅骨与方块牙列、深眼窝+熔火瞳光、鼻腔、后仰 `Skull` 节点（`SKULL_TILT=-0.14`）、
+    额带金边熔火宝石、铜色分节弯角、头后铜/黑曜石背刃与两侧黑曜石棱晶。头部比例放大保证俯视可读。
+  - **双拳落在岸地**：`HandR/HandL` 位于 `Center` 下 `(±3.235*s, 0, 2.338*s)`，换算世界约 `(±11.0, y, +1.95)`，
+    对应火山图第 7 行 `"R.R.....LLLLLLLLLLLL.....R.R"` 湖南侧左右岸地格（x=1..7 / 20..26 为岸），
+    避开全表塔位（含 `(8,13)/(20,13)` 等前排）。石拳由掌块、手背亮面、四根竖指柱、圆指节/指尖、
+    内侧拇指、手背铜箍/金钉与熔岩裂纹组成，掌底与指柱底面 y=0 贴地；手臂分三段肩→肘→腕向前外探，
+    腕部金箍接拳头。玄武岩碎块 6 段 3 环低面数并旋转，半沉湖中。
+  - 视觉状态：`apply_state(root, stunned, enraged)` 按状态整组改材质色（平时骨白+橙红裂纹；眩晕全员冰蓝；
+    二阶段暗红袍/橙热）并设置 `glow_base`；`animate(root, t, stunned, enraged)` 仅让头骨轻微呼吸起伏/点头、
+    `glow` 自发光脉动，双手与身体保持不动（不再整只上下漂或自转，否则拳头会离开岸地）。
+  - 根节点写入 `body_mat/mats/base_colors/s/skull_pivot/skull_base_pos/skull_tilt/glow_base` 等元数据。
+- **`Enemy`（`scripts/Enemy.gd`）**：新增 `_lava_model` 引用并在 `_init_enemy` 清空；
+  `_build_lava_boss_body(s)` 改为 `LavaBossModel.build(s)` 后 `_attach_model_body(model, 2.60*s)`；
+  `_animate_lava_boss(delta)` 与 `_apply_lava_boss_tint()` 优先委托 `LavaBossModel.animate/apply_state`，
+  仅在无模型时回退旧球体表现逻辑；相关注释同步为正式造型说明。
+- **图鉴预览（`scripts/GameUI.gd`）**：删除 `_codex_lava_sphere()`，`VOLCANO_BOSS` 改用 `LavaBossModel.build(1.0)`；
+  预览归一化改为 `span = maxf(box.size.y, box.size.x)`（仅该 Boss），否则宽模型（约 26.4×11.8 世界单位）双拳会被裁掉。
+- **文案（`data/EnemyData.gd`）**：`Kind.VOLCANO_BOSS` 注释与 `desc` 同步为骷髅头造型与翼龙机制。
+
+**踩过的坑**：
+
+1. 初版手臂水平伸到 x≈±4.4s、拳头落在 x≈±15.0，左侧被操作提示面板遮住，且 z≈-5.5 几乎与首领同排；
+   改为向前外探、拳头放到湖南侧岸地后两侧均可见、不压塔位。
+2. 初版熔岩裂纹用高亮 `glow` 材质（emission 2.05+），俯视角下被强光洗成亮黄条；改为独立 `fissure` 材质
+   （albedo 0.95,0.28,0.04 / emission 1.10）后呈橙红细纹。
+3. 初版玄武岩碎块是 12 段球像光滑黑圆饼；改 6 段 3 环并旋转才像棱角岩石；`_ball()` 返回 `MeshInstance3D`，
+   需 `rock.mesh as SphereMesh` 后再设段数。
+4. 模型底部 y<0 部分沉入熔岩面（`lava_surface_y()=0.87`）被遮盖正常；但身体/拳头不能随动画整体移动，
+   所以 `animate` 只驱动头骨与发光。
+5. 熔心之主眩晕结束即恢复无敌，测试击杀必须先 `_enter_lava_stun()` 再 `take_damage(999999.0, false, false, "phys")`；
+   签名是 `(amount, crit, show_number, element)` 而非只有 3 个参数。
+6. 二阶段截图时入场特效残白会盖住染色，等约 0.9s 后再截颜色才准确（非模型问题）。
+
+**验证**（Godot 4.7.2，`--headless` 与带渲染临时探针截图，均已删除临时文件）：
+
+- `--import` 注册 `LavaBossModel` 无报错；无头集成测试 PASS：`_lava_model` 非空、`_body_h≈9.23`、
+  marker y≈10.04；正常/眩晕/恢复/二阶段材质色与 `glow_base`（1.75/2.00/1.75/2.30）切换正确；
+  二阶段手动 `_lava_boss_eruption()` 生成 2 条翼龙并在 1.7s 后毁掉对应 2 座塔、`_lava_dragons` 清空；
+  眩晕后击杀 `lava_boss` 组清空且节点释放；图鉴可正常打开显示新模型。
+- 带渲染探针目视：骷髅脸/角冠/宝石/长袍清晰，双拳落在湖南侧左右岸地（bbox 约 `pos=(-12.19,-2.39,-5.54)`、
+  `size=(26.42,11.82,16.45)`），不被 UI 遮挡、不与前排塔位重叠；眩晕整体冰蓝、二阶段整体暗红/橙；
+  图鉴「熔心之主」行新模型完整居中。
+- `res://smoke_test.tscn` → `SMOKE RESULT = PASS`；无头启动 volcano 地图 1200 帧无脚本错误。
+
+---
+
+## 2026-12-16（三）熔心之主二阶段改版：岩浆喷发 → 召唤「熔火翼龙」扑击炮塔
+
+**需求**：用户提供了一张火焰翼龙精灵图，指定用作最终 boss 二阶段摧毁炮台时的「召唤攻击方式」，
+替代原先只在红圈处直接到点喷发毁塔的表现。
+
+**做法**：
+
+- **新贴图槽位 `fx_lava_dragon`（`textures/fx_lava_dragon.png`）**：从用户给的截图里裁出主体精灵
+  （原图 95×121 RGBA 但 alpha 全不透明，主体包围盒 `Rect2i(12, 14, 81, 88)`），
+  从边界洪泛抠掉暗色棋盘格背景（亮度 ≤ 0.21 的连通区），边缘抗锯齿像素按亮度估软 alpha
+  并反解背景底色；成品 85×92 带透明通道（四周留 2px 透明边）。已列入 `TextureLib.SLOTS` 与
+  `textures/README.md`。重新生成时 `textures/fx_lava_dragon.png.import` 由 `--headless --import` 产生。
+- **新节点 `LavaDragon`（`scripts/LavaDragon.gd`）**：billboard `QuadMesh` 贴 `fx_lava_dragon`，
+  从首领身边（`_body_h * 0.85 + 0.4` 高、绕首领 ±1 单位偏移）沿弧线（中段抬升 2.3、侧向弯 0.5、
+  末段加速俯冲）飞向目标塔顶，耗时 = `LAVA_BOSS_ERUPT_WARN`（1.2s）。飞行中扇翅（脉冲改
+  `QuadMesh.size.x/y`）、上下起伏（子节点 y 偏移）、每 0.055s 撒火星拖尾；落地调
+  `Main.destroy_tower_by_lava(t)`，爆炸后自身淡出释放。没放贴图时回退成一颗自发光熔火球，
+  攻击流程照常走通（符合「缺图回退程序化外观」约定）。
+- **`Enemy`（`scripts/Enemy.gd`）**：`_lava_warnings`（预警计时表）换成 `_lava_dragons`（在飞翼龙列表）。
+  `_lava_boss_eruption()` 仍随机选 1~2 座塔、照旧铺红圈预警，但改为同时在首领身边生成 `LavaDragon`
+  （每座塔一条），伤害结算交给翼龙落地；`_tick_lava_dragons()` 只清理已落地/失效的引用，
+  不再由 Enemy 计时应伤害。首领 `_die()` 调 `_cancel_lava_dragons()` 让半空中的翼龙散成火星取消，
+  避免首领已死塔还被毁。相关提示文字由「岩浆喷发」改为「炎龙来袭 / 熔火翼龙扑落」。
+- **文案同步**：`Main.gd`（`destroy_tower_by_lava` 提示、首领登场播报）、`MapDefs.gd` 火山图 hint 与注释、
+  `data/EnemyData.gd` 的 `LAVA_BOSS_ERUPT_*` 注释（数值未改：冷却 14s / 首次 2.5s / 1~2 座 / 飞行 1.2s）。
+
+**踩过的坑**：
+
+1. source 截图虽然存成 RGBA，但 alpha 全是 1.0，棋盘格是画上去的暗色像素（RGB≈20,20,20 与 28,29,42），
+   必须自己抠图；按「从裁剪框边界洪泛 + 只认暗且低饱和像素」才不会误伤精灵内部的深色细节，
+   抗锯齿边再做软 alpha，避免白底上一圈灰边。
+2. `LavaDragon` 的 billboard 同样会丢掉节点 scale（和 `Fx.burst` 同一个坑），出场放大 / 扇翅只能改
+   `QuadMesh.size`；退场的节点缩放只对无贴图球体回退生效。
+3. 临时测试里手动调 `_lava_boss_eruption()` 前必须先把 `_volcano_erupt_timer` 设大：`_enraged = true`
+   且计时器默认 0 时，下一帧 `_tick_lava_boss()` 会自动再触发一次，看起来像「一次毁了两座塔」。
+
+**验证**（Godot 4.7.2 无头模式）：
+
+- `--headless --import` 识别 `LavaDragon` 全局类并导入 `fx_lava_dragon.png`；
+- 临时集成测试（已删除）PASS：volcano 地图建 3 塔 → 生成熔心之主 → 二阶段触发后出现 1~2 个 `LavaDragon`
+  且贴图为 `res://textures/fx_lava_dragon.png`（quad 尺寸 2.27×2.42）；0.55s 时翼龙已飞行且塔尚未被毁；
+  1.2s 落地后恰好销毁对应数量塔、翼龙节点全部释放、`_lava_dragons` 清空；触发后立刻 `_die()` 则塔数不变、
+  翼龙全取消；`tex = null` 回退熔火球也能正常落地毁塔；
+- `smoke_test` → `PASS`。
+
+---
+
+## 2026-12-16（三）合并 `F:/godot111/merge_maze-main` 快照：火山新怪 / 矿工塔 / 熔心喷发 + 保留熔心之主
+
+**来源**：`F:/godot111/merge_maze-main/merge_maze-main`（无 git 历史的工程快照，基准与本仓库
+当前 HEAD 基本一致，差异全在对面的未提交改动）。以 HEAD 为 base、当前工作区为 ours、快照为 theirs
+做逐文件三方合并（`git merge-file`），两边功能全部保留。
+
+**从快照合入的内容**：
+
+- **第三张图新敌人**：`HELLDEMON`（熔岩恶魔）、`FIREIMP`（火苗小鬼）、`MAGMAGOLEM`（炎岩巨魔）、
+  `FIREBAT`（火翼蝠魔），含程序化 3D 造型脚本 `HellDemonModel / FireImpModel / MagmaGolemModel / FireBatModel`；
+  `Waves.plan` 按 `hellfire / fireimp / magmagolem / firebat` 开关混编；`MapDefs` 火山图开启这些开关。
+- **火墙 / 岩浆喷发**：`FireWall.gd`（火翼蝠魔点墙封一侧塔位）、`LavaEruption.gd`（喷发火柱，
+  火翼蝠魔从湖里破浆而出用）、`Enemy` 的 `_fw_timer / _emerge_*` 与 `is_hidden` 破浆逻辑、
+  `Main._lava_emerge_spot / _spawn_lava_eruption / _spawn_lava_scar`、`GameGrid.seal_slot / is_sealed`、
+  `MapDefs` 火山图 `erupt_waves:[3,6,9]`（开波吞掉 1/4 塔并永久封死塔位）。
+- **矿工塔**：`TowerData.Kind.MINER`、`Tower._update_mine / on_kill_bounty`、`Bullet` 矿石弹体与击杀赏金、
+  `Sound` 的 `coin` 音效、`GameUI` 新商店与左下角金币显示（`textures/ui`、`score_gold.png`）、
+  `models/towers/tower_miner_l{1,2,3}.glb`、`tools/gen_tower_models.py` 的 `build_miner`。
+
+**冲突与处理**：
+
+1. `EnemyData.Kind` / `Enemy.Kind` 枚举：两边都在末尾加值，统一成
+   `... PINELORD, HELLDEMON, FIREIMP, MAGMAGOLEM, FIREBAT, VOLCANO_BOSS`（两处顺序必须一致）。
+2. `Enemy.spawn / _init_enemy` 两边都加了可选参数（ours `speed_mul`、theirs `emerge`），
+   统一为 `(..., hold = 0.0, emerge = 0.0, speed_mul = 1.0)`；`Main.spawn_lava_minion` 改为显式传
+   `0.0, 0.0, speed_mul`，避免与对面的 `emerge` 第 8 位参数撞车。踩坑：只按位置合并会让二阶段速度倍率
+   被当成 `emerge`（或反过来让火翼蝠魔永远沉在湖里），所以两处调用都按新签名改好并实测。
+3. `Enemy._build` 里 `sprite_ok = true` 是两边各自分支后的共同行，三方合并把共享行只留在最后一个分支，
+   导致 `VOLCANO_BOSS` 没设 `sprite_ok` 又回退到通用几何（会多叠一层球、覆盖发光材质）——已补回。
+   另外 `bar_y` 条件与 `_build` 分支按两边全部 Kind 合并。
+4. `GameUI`：`_build()` 同时保留 `_build_boss_bar()` 与 `_build_gold_display()`；图鉴种类列表、3D 预览、
+   `_codex_suffix` 同时加入 4 个火怪与 `VOLCANO_BOSS`；`_process` 同时保留 `_update_boss_bar()`。
+5. `MapDefs` 火山图：`hellfire/fireimp/magmagolem/firebat/erupt_waves` 与 `lavaboss/boss_cell` 并存，
+   `hint` 合并重写（原「没有特殊怪」的说法已随新怪加入失效）；龙头装饰保留。
+
+**验证**（Godot 4.7.2 无头模式）：
+
+- `--headless --import` 重新导入矿工塔 GLB 与 `textures/ui`、`score_gold.png` 成功；
+- `smoke_test` → `PASS`；`rift / frost / volcano` 三图各启动 120 帧无 `SCRIPT ERROR`；
+- 临时联合测试（已删除）全部 PASS：三张图配置与波次（wave3 有巨魔无蝠魔、wave10 首只熔心之主且混编 4 种火怪）；
+  熔心之主免疫 / 自动召唤 / 12 杀眩晕 / 射程外全局集火 / 半血二阶段（召唤物速度 ×1.35、血量 ×1.6 走新签名生效）/
+  喷发毁 1~2 塔 / 眩晕恢复 / 击杀后顶部血条隐藏；四种新怪均可正常生成（火翼蝠魔破浆而出先隐身再显形）；
+  矿工塔开波采矿到账；第 3 波熔心喷发吞掉 1/4 塔、封死塔位并生成 `LavaScar`；熔心之主造型复检
+  （仅 1 颗占位球、无场上血条、顶部血条显示「能量 0/12」）。
+
+---
+
+## 2026-12-16（三）第三关最终 boss「熔心之主」：无敌召唤 → 水晶能量爆发眩晕 → 二阶段岩浆喷发
+
+**需求**：先把第三关（炎龙洞穴）的最终 boss 完成 —— 模型先用一个球代替；平时无法被攻击并一直召唤怪物；
+怪物被击杀到一定数量时水晶能量充满并爆发，所有塔都可以攻击 boss、boss 被眩晕，循环往复直到击败；
+掉到一半血进入二阶段，召唤物血量与速度加强，boss 使用技能让岩浆喷发随机销毁 1~2 座塔。
+
+**做法**：
+
+- **新敌人 `EnemyData.Kind.VOLCANO_BOSS`（熔心之主）**：`data/EnemyData.gd` 新增枚举与数据，
+  以及一组 `LAVA_BOSS_*` 常量（全部集中在这里调参）。
+  - 模型占位：`Enemy._build_lava_boss_body()` 用一颗发光 `SphereMesh`（半径 0.55×体型，熔火橙红自发光），
+    平时缓慢起伏 / 自转；眩晕时变冰蓝、二阶段压成暗红（`_apply_lava_boss_tint`）。
+  - 固定站位：`MapDefs` 火山图新增 `"lavaboss": true` + `"boss_cell": Vector2i(13, 7)`（熔岩湖中央）。
+    `Main._spawn_next()` 遇到熔心之主不走出怪口，直接生成在 `boss_cell`；`Waves.plan()` 把它排在本波第一位。
+    `Main._wave_opts()` 把 `big_boss` 换成它（不会铺烬冠祭司的迷雾）。
+  - **平时无敌 / 不可锁定**：`Enemy.is_lava_boss_immune()` 由充能阶段返回 true，
+    `is_hidden()` 与之联动（塔不选它，溅射 / 链式 / 持续伤害 / 状态全部在入口拦截：
+    `take_damage / _take_raw / apply_slow / apply_extra_slow / apply_shock / apply_dot / apply_poison /
+    apply_bleed / apply_armor_break / apply_vuln`）。注意它只是「不可选」，身体和血条照常可见。
+  - **持续召唤**：`_tick_lava_boss()` 每 `LAVA_BOSS_SUMMON_INTERVAL`（2.6s）调用一次
+    `Main.spawn_lava_minion()`，从两条古道入口交替生成 2 只小怪（小兵 / 疾行者 / 护盾怪，
+    二阶段混入重甲），血量 = 当前波成长 × 0.55，避免额外塞满同屏。
+  - **水晶能量 / 眩晕循环**：`Enemy._die()` 里非首领怪死亡时通知场上 `lava_boss` 组
+    → `notify_minion_killed()` 累加击杀数；每 12 只（`LAVA_BOSS_KILLS_REQUIRED`）触发 `_enter_lava_stun()`：
+    眩晕 8 秒、清除异常状态、`is_global_target()` 置真。
+    眩晕期间所有塔无视射程都能锁定它（`Tower._find_target / _in_range / _target_score / _start_flame_spray`），
+    且目标评分给 1e9 保证优先集火；眩晕结束恢复无敌并重新计数。
+    击杀时水晶处有按进度变大的蓝色波纹（`GameGrid.crystal_energy_pulse`），爆发时多层冲击环
+    （`GameGrid.crystal_burst_fx`），boss 头顶 Label3D 实时显示「能量 x/12 / 眩晕 x.x 秒」。
+  - **二阶段（半血 50%）**：`_on_half_hp()` 的 VOLCANO_BOSS 分支置 `_enraged`，此后召唤物
+    血量 ×1.6、速度 ×1.35（`_init_enemy / spawn` 新增 `speed_mul` 参数），并启动岩浆喷发计时：
+    首次延迟 2.5s，之后每 14s 随机挑 1~2 座塔，先显示 1.2s 红圈预警（`_lava_boss_eruption`），
+    到点调 `Main.destroy_tower_by_lava()` 销毁该塔（不退金币、释放塔位、清理选中 / 悬停与网格占用）。
+  - 图鉴 / 上帝模式 / 地图提示同步：`GameUI` 加入熔心之主行（占位球体预览 + 描述），
+    上帝模式星标包含它，炎龙洞穴 `hint` 补全 boss 机制说明。
+  - **Boss 血条固定在屏幕最顶部**（`GameUI._build_boss_bar / _update_boss_bar`）：
+    居中贴顶的面板（宽 620、top=10、`mouse_filter=IGNORE` 不挡点地图），显示「熔心之主」、状态读数
+    （能量 x/12 / 眩晕 x.x 秒 / 二阶段 · 能量 x/12）、血量数值与血条，并在 50% 处画一条半血分界线；
+    配色随状态切换（普通橙 / 二阶段红 / 眩晕冰蓝）。由 `lava_boss` 组绑定：有 boss 才显示，boss 死亡后隐藏，
+    上帝模式面板打开时让位隐藏。`Enemy._build()` 对熔心之主不再建场上悬浮血条（`_bar_root` 为空，
+    `_build_boss_marker` 改用 `_body_h + 0.20` 定位），状态读数抽成 `Enemy.lava_boss_status_text()`
+    供头顶标记与顶部血条共用。
+
+**踩坑 / 注意**：
+
+1. 只在 `is_hidden()` 里挡还不够：炮塔溅射（`Bullet._hit`）、火电爆炸、毒池、死亡爆炸这些路径
+   都会绕过选目标直接调用 `take_damage`，所以必须在 `take_damage / _take_raw / apply_*` 入口统一拦截；
+   `apply_dot` 等状态也要拦，否则无敌阶段会被挂上状态、眩晕结束时突然一起结算。
+2. 眩晕期间如果不把 boss 的 `_target_score` 顶到最高，默认「最前」优先级会继续打小怪（boss 的 `progress`
+   是 0），玩家会看不到集火效果。
+3. 喷火塔不是子弹塔：`_start_flame_spray()` 原本把火柱长度夹在 `range_v` 内，
+   「所有塔无视射程」要在这里把长度放开到实际距离，否则火柱停在半空打不到 boss。
+4. 眩晕结束必须 `_clear_lava_status()`：否则残留的减速 / 易伤 / 破甲会带进下一轮无敌期，
+   观感和数值都会奇怪；同时 `_lava_warnings` 在 boss 死亡时要清空，避免已死的 boss 继续毁塔。
+
+**涉及文件**：`data/EnemyData.gd`、`scripts/Enemy.gd`、`scripts/Tower.gd`、`scripts/Main.gd`、
+`scripts/GameGrid.gd`、`scripts/MapDefs.gd`、`scripts/Waves.gd`、`scripts/GameUI.gd`。
+
+**验证**（Godot 4.7.2 无头模式实跑）：
+
+- `res://smoke_test.tscn` → `SMOKE RESULT = PASS`；
+- `--headless -- --map=volcano` 启动主场景跑 180 帧，无脚本报错，`_wave_opts()` 正确把压轴换成熔心之主；
+- 用临时无头集成测试（已删除）在炎龙洞穴上连续两次全部 PASS，覆盖：
+  ① 第 10 波首只出场的就是熔心之主，固定落在 `boss_cell`，平时 `take_damage` / 减速 / 灼烧全部无效且不扣血；
+  ② 计时器自动召唤小怪，击杀 11 只仍无敌、第 12 只触发 8 秒眩晕并显形；
+  ③ 射程外（距离 14.3 格 / 射程 3.5 格）的箭塔在眩晕期间能锁定并以最高优先级选中 boss，且能造成伤害；
+  ④ 血量跌破 50% 后进入二阶段：`_enraged` / `_summoned` 置位、喷发计时启动，召唤物速度与血量按 ×1.35 / ×1.6 生效
+  （随机到精英词条时只会更高）；
+  ⑤ 岩浆喷发随机预警 1~2 座塔，预警期间塔不消失，1.2 秒后只销毁预警过的塔，`towers` 组与网格同步、被毁塔位恢复可建造；
+  ⑥ 眩晕结束恢复无敌与不可选中、重新开始召唤倒计时；
+  ⑦ 二阶段 `_process` 计时器到点自动喷发；
+  ⑧ 眩晕中击杀 boss 会清空未结算的喷发预警、移出 `lava_boss` 组并正常释放节点。
+- 顶部 Boss 血条用另一份临时无头测试（已删除）实跑 PASS，覆盖：无 boss 时隐藏、居中贴顶（top=10）、
+  boss 出场后显示且场上无悬浮血条（头顶标记仍悬在球体上方 y≈4.54）、名字 / 初始状态「能量 0/12」/ 满血数值、
+  上帝面板开合时隐藏 / 恢复、眩晕时状态文字与蓝色配色、掉血后血条宽度与数值实时同步、
+  二阶段读数与红色配色、boss 死亡后隐藏；`smoke_test` 仍 PASS，炎龙洞穴主场景无头启动无报错。
+- 尚未做的是人工肉眼观感验收（球体起伏 / 配色、水晶波纹、红圈预警大小）；进游戏后按以下步骤过一遍即可：
+  ① 炎龙洞穴跳到第 10 波确认它悬在熔岩湖中央；
+  ② 击杀小怪观察头顶「能量 x/12」、水晶蓝色波纹，满 12 只确认眩晕变蓝、所有塔集火掉血；
+  ③ 半血确认二阶段提示、召唤物明显更肉更快、红圈 1.2s 后 1~2 座塔被毁且塔位可重建；
+  ④ 击败后确认第 10 波能正常结算。
+
+---
+
 ## 2026-12-02（三）静电场改为「领域伤害」：不拉电弧，DPS 不变
 
 **反馈**：「静电场应该不让闪电塔射线，而是在静电场里收到伤害，整体 dps 不变」。

@@ -1,5 +1,5 @@
 class_name Cards
-## Roguelike 强化卡池：每波结束三选一，效果永久叠加到本次 run。
+## Roguelike 强化卡池：第 5 / 10 波结束三选一，效果永久叠加并跨地图保留。
 
 const POOL := CardData.POOL
 
@@ -31,20 +31,12 @@ static func apply(id: String, main) -> void:
 			GameState.buffs["rate"] += 0.13
 		"rng":
 			GameState.buffs["range"] += 0.15
-		"gold":
-			GameState.buffs["gold_wave"] += 30
-		"life":
-			GameState.lives += 3
-			GameState.lives_changed.emit(GameState.lives)
 		"slow":
 			GameState.buffs["slow"] += 0.10
 		"crit":
 			GameState.buffs["crit"] += 0.07
 		"splash":
 			GameState.buffs["splash"] += 0.25
-		"lvl":
-			if main != null and main.has_method("upgrade_random_tower"):
-				main.call("upgrade_random_tower")
 		"arrow_mastery":
 			_add_tower_dmg(Tower.Kind.ARROW, 0.30)
 		"cannon_mastery":
@@ -54,10 +46,6 @@ static func apply(id: String, main) -> void:
 		"fury":
 			GameState.buffs["damage"] += 0.24
 			GameState.buffs["rate"] -= 0.10
-		"greed":
-			GameState.buffs["gold_wave"] += 60
-			GameState.lives = max(GameState.lives - 2, 1)
-			GameState.lives_changed.emit(GameState.lives)
 		"int":
 			GameState.buffs["interest"] += 0.05
 		# ---- 元素反应强化：融化（喷火打结霜）/ 超载（喷火引爆感电）

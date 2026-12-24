@@ -289,6 +289,48 @@ const LAVA_SHADER := [
 	"}",
 ]
 
+## 龙口熔岩瀑布：和湖面同一套配色，但噪声沿「落流方向」走 —— 竖着往下淌的一截
+## 如果用湖面的世界坐标 xz 噪声，只会出现横向的静止条纹，看着像一张贴纸。
+## UV.x 横跨落差、UV.y 从龙口到落点，图案随时间往下冲，才像一条活的水柱。
+const LAVA_FALL_SHADER := [
+	"shader_type spatial;",
+	"render_mode unshaded, cull_disabled;",
+	"uniform vec3 crust_col : source_color = vec3(0.35, 0.09, 0.02);",
+	"uniform vec3 deep_col : source_color = vec3(0.92, 0.28, 0.04);",
+	"uniform vec3 hot_col : source_color = vec3(1.0, 0.78, 0.24);",
+	"uniform float glow : hint_range(0.0, 3.0) = 1.0;",
+	"varying vec2 fuv;",
+	"float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }",
+	"float noise(vec2 p) {",
+	"	vec2 i = floor(p);",
+	"	vec2 f = fract(p);",
+	"	f = f * f * (3.0 - 2.0 * f);",
+	"	float a = hash(i);",
+	"	float b = hash(i + vec2(1.0, 0.0));",
+	"	float c = hash(i + vec2(0.0, 1.0));",
+	"	float d = hash(i + vec2(1.0, 1.0));",
+	"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);",
+	"}",
+	"void vertex() { fuv = UV; }",
+	"void fragment() {",
+	"	float t = clamp(fuv.y, 0.0, 1.0);",
+	# 两层不同速度的下冲纹理：慢的一层给大块结壳，快的一层给细流
+	"	float flow = t * 6.5 - TIME * 3.4;",
+	"	float n1 = noise(vec2(fuv.x * 5.0, flow));",
+	"	float n2 = noise(vec2(fuv.x * 12.0 + 3.7, flow * 1.9));",
+	"	float n = n1 * 0.66 + n2 * 0.34;",
+	"	vec3 col = mix(crust_col, deep_col, smoothstep(0.16, 0.44, n));",
+	"	col = mix(col, hot_col, smoothstep(0.58, 0.86, n));",
+	# 两侧压暗：薄带边缘才不会像一张硬纸板的正反两面
+	"	float edge = smoothstep(0.0, 0.18, fuv.x) * (1.0 - smoothstep(0.82, 1.0, fuv.x));",
+	"	col *= 0.70 + 0.30 * edge;",
+	# 越接近落点越亮：砸进湖面那一截是整条瀑布最白的地方
+	"	col *= 0.90 + 0.34 * t;",
+	"	ALBEDO = col;",
+	"	EMISSION = col * glow;",
+	"}",
+]
+
 ## 火山灰地面：世界坐标的多层噪声压出明暗，再叠火山砾 / 黑曜石碎屑和龟裂纹。
 ## 为什么不用草皮瓦片染色：Kenney 的草皮本身是绿的，乘上灰红色只会得到一层脏橄榄绿，
 ## 火山图需要的是「干、暗、有裂缝的灰」，只能换几何 + 着色器。
@@ -473,6 +515,9 @@ const HOME_BAR_SHADER := [
 ]
 
 var blocked := PackedByteArray()      # 只表示「被塔占据」
+## 被熔心喷发封死的塔位：key = int(idx)。这些格子永久不能建塔（见 can_place），
+## 和 blocked 分开记 —— blocked 表示「这里有塔」，封死的格子是「这里再也不能有塔」。
+var sealed := {}
 var towers := {}                      # key: int(idx) -> Tower
 var home_cells: Array[Vector2i] = []
 var spawns: Array[Vector2i] = []      # 每条 lane 的入口格（现在是两个：右上方 / 右下方）
@@ -524,6 +569,12 @@ var _home_root: Node3D
 var _crystal: Node3D
 var _home_ring: MeshInstance3D
 var _t: float = 0.0
+
+## 基地水晶（封面图同款「水晶圣所」）尺寸：水晶簇根节点离地高度 / 中央主晶高度（相对根节点）
+const CRYSTAL_BASE_Y := 0.62
+const CRYSTAL_TOP_LOCAL := 1.95
+var _crystal_glow := Color(0.35, 0.85, 1.0)      # 当前地图的水晶光环 / 点光源色
+var _crystal_accent := Color(0.55, 0.95, 1.0)    # 当前地图的水晶点缀色
 
 var _bar_root: Node3D              # 水晶血条（始终朝向相机）
 var _bar_mat: ShaderMaterial
@@ -760,6 +811,35 @@ func has_lava() -> bool:
 	return not _lava_set.is_empty()
 
 
+## 熔岩面的世界高度：_build_lava() 把湖面铺在地块顶面之上 0.04
+func lava_surface_y() -> float:
+	return SURFACE_Y + WATER_Y + 0.04
+
+
+## 所有熔岩格（特殊出怪 / 特效定位用）
+func lava_cells() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for k in _lava_set.keys():
+		out.append(Vector2i(k))
+	return out
+
+
+## 熔岩湖岸线：四邻里至少有一格不是熔岩的熔岩格。
+## 火翼蝠魔从这些格子里破浆而出 —— 贴着岸喷发，玩家才看得出它是从湖里出来的，
+## 而不是凭空出现在湖面上。
+func lava_shore_cells() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var dirs := [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]
+	for k in _lava_set.keys():
+		var c := Vector2i(k)
+		for d in dirs:
+			var n: Vector2i = c + d
+			if not in_bounds(n) or not _lava_set.has(n):
+				out.append(c)
+				break
+	return out
+
+
 ## 这张图有没有水域（决定波次里要不要放会破冰的敌人）
 func has_water() -> bool:
 	return not _water_set.is_empty()
@@ -887,8 +967,8 @@ func _process(delta: float) -> void:
 	if _crystal == null:
 		return
 	_t += delta
-	_crystal.rotation.y += delta * 0.9
-	_crystal.position.y = 0.35 + sin(_t * 2.2) * 0.12
+	_crystal.rotation.y += delta * 0.45
+	_crystal.position.y = CRYSTAL_BASE_Y + sin(_t * 1.8) * 0.05
 	if _home_ring != null:
 		_home_ring.rotation.y -= delta * 0.35
 
@@ -898,6 +978,29 @@ func on_base_hit() -> void:
 	if _crystal != null and is_instance_valid(_crystal):
 		Fx.flash(self, _crystal.global_position, Color(1.0, 0.3, 0.3), 0.8, 0.25)
 		Fx.ring(self, _crystal.global_position, Color(1.0, 0.3, 0.3), 0.6, 0.3)
+
+
+## 熔心之主充能进度反馈：每击杀一只小怪，水晶处亮一圈按进度放大的蓝色能量波纹
+func crystal_energy_pulse(ratio: float) -> void:
+	if _crystal == null or not is_instance_valid(_crystal):
+		return
+	var p := _crystal.global_position
+	var r := 0.9 + 2.0 * clampf(ratio, 0.0, 1.0)
+	Fx.ring(self, p, _crystal_glow, r, 0.35)
+	Fx.flash(self, p, _crystal_glow, 0.45 + 0.45 * clampf(ratio, 0.0, 1.0), 0.22)
+
+
+## 水晶能量充满并爆发：多层蓝色冲击环 + 金色外圈，和 boss 的眩晕显形同一拍
+func crystal_burst_fx() -> void:
+	if _crystal == null or not is_instance_valid(_crystal):
+		return
+	var p := _crystal.global_position
+	var hot := _crystal_glow.lightened(0.12)
+	Fx.flash(self, p, hot, 3.2, 0.60)
+	Fx.ring(self, p, hot, 5.2, 0.95)
+	Fx.ring(self, p, _crystal_accent.lightened(0.2), 6.6, 1.15)
+	Fx.ring(self, p, hot, 2.4, 0.55)
+	Sound.play("levelup")
 
 
 ## 铺设地面瓦片：内部草地（或冰原的雪面）、外圈岩石（提示这里不能建塔）、四角种树。
@@ -1137,13 +1240,40 @@ func _build_home() -> void:
 	_home_root.position = center + Vector3(0.0, 0.02, 0.0)
 	add_child(_home_root)
 
-	# 左侧水晶：Kenney 的大水晶模型（放大 + 染成蓝色 + 浮空 + 旋转）
-	_crystal = ModelLib.instance("detail-crystal-large")
-	if _crystal != null:
-		_crystal.scale = Vector3(3.2, 3.2, 3.2)
-		ModelLib.tint(_crystal, Color(0.45, 0.90, 1.0))
-		_home_root.add_child(_crystal)
-		_crystal.position.y = 0.35
+	# 基地水晶：封面图同款「水晶圣所」—— 两级石底座 + 金边 + 发光法阵 + 一丛六棱水晶柱；
+	# 颜色取自 MapDefs 的 crystal 字段，随地图切换（裂谷青绿 / 霜渊冰蓝+金 / 炎龙琥珀+紫）
+	var cpal := _crystal_palette()
+	var cmain: Color = cpal["main"]
+	var clight: Color = cpal["light"]
+	var cdeep: Color = cpal["deep"]
+	var cacc: Color = cpal["accent"]
+	_crystal_glow = cpal["glow"]
+	_crystal_accent = cacc
+
+	_build_crystal_pedestal(cpal)
+
+	_crystal = Node3D.new()
+	_crystal.name = "CrystalSanctuary"
+	_home_root.add_child(_crystal)
+	_crystal.position.y = CRYSTAL_BASE_Y
+
+	var m_main := _crystal_mat(cmain, 1.05)
+	var m_light := _crystal_mat(clight, 1.25)
+	var m_deep := _crystal_mat(cdeep, 0.78)
+	var m_accent := _crystal_mat(cacc, 0.95)
+	# 中央主晶（最高、竖直）
+	_add_crystal_spire(_crystal, CRYSTAL_TOP_LOCAL, 0.36, 0.0, 0.0, 0.0, m_main)
+	# 第二圈：4 根中柱，略微外倾，亮晶 / 暗晶 / 点缀色搭配
+	_add_crystal_spire(_crystal, 1.50, 0.27, 0.46, 28.0, 10.0, m_light)
+	_add_crystal_spire(_crystal, 1.38, 0.25, 0.48, 112.0, 12.0, m_deep)
+	_add_crystal_spire(_crystal, 1.46, 0.26, 0.45, 198.0, 9.0, m_accent)
+	_add_crystal_spire(_crystal, 1.32, 0.24, 0.49, 286.0, 13.0, m_light)
+	# 第三圈：5 根矮晶，向外倾得更开，铺满基座边缘
+	_add_crystal_spire(_crystal, 0.92, 0.16, 0.78, 62.0, 22.0, m_accent)
+	_add_crystal_spire(_crystal, 0.82, 0.15, 0.80, 152.0, 25.0, m_deep)
+	_add_crystal_spire(_crystal, 0.98, 0.17, 0.76, 238.0, 20.0, m_main)
+	_add_crystal_spire(_crystal, 0.78, 0.14, 0.82, 318.0, 26.0, m_light)
+	_add_crystal_spire(_crystal, 0.88, 0.15, 0.84, 8.0, 24.0, m_deep)
 
 	_home_ring = MeshInstance3D.new()
 	var rm := CylinderMesh.new()
@@ -1154,7 +1284,7 @@ func _build_home() -> void:
 	_home_ring.mesh = rm
 	var rmat := StandardMaterial3D.new()
 	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rmat.albedo_color = Color(0.30, 0.85, 1.0, 0.35)
+	rmat.albedo_color = Color(_crystal_glow.r, _crystal_glow.g, _crystal_glow.b, 0.35)
 	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	rmat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_home_ring.material_override = rmat
@@ -1162,13 +1292,145 @@ func _build_home() -> void:
 	_home_root.add_child(_home_ring)
 
 	var light := OmniLight3D.new()
-	light.light_color = Color(0.35, 0.85, 1.0)
-	light.light_energy = 2.2
-	light.omni_range = 10.0
-	light.position.y = 1.6
+	light.light_color = _crystal_glow
+	light.light_energy = 2.4
+	light.omni_range = 11.0
+	light.position.y = 2.3
 	_home_root.add_child(light)
 
 	_build_home_bar()
+
+
+## 基地水晶的配色表：MapDefs 的 crystal 字段覆盖默认青蓝
+func _crystal_palette() -> Dictionary:
+	var out := {
+		"main": Color(0.32, 0.90, 1.0),
+		"light": Color(0.78, 0.97, 1.0),
+		"deep": Color(0.12, 0.50, 0.86),
+		"accent": Color(0.72, 1.0, 0.96),
+		"glow": Color(0.35, 0.85, 1.0),
+	}
+	var c = map_def.get("crystal", {})
+	if c is Dictionary:
+		for k in out.keys():
+			if c.has(k):
+				out[k] = c[k]
+	return out
+
+
+## 水晶材质：带自发光 + 边缘光，像封面图里那样「晶体内透光」
+func _crystal_mat(col: Color, emission: float = 1.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = 0.18
+	m.metallic = 0.12
+	m.emission_enabled = true
+	m.emission = col
+	m.emission_energy_multiplier = emission
+	m.rim_enabled = true
+	m.rim = 0.55
+	m.rim_tint = 0.35
+	return m
+
+
+## 一根六棱水晶柱：六边形柱身 + 六棱锥尖，整体立在基座顶面并可按角度向外倾斜
+func _add_crystal_spire(parent: Node3D, height: float, radius: float, dist: float,
+		angle_deg: float, tilt_deg: float, mat: Material) -> void:
+	var a := deg_to_rad(angle_deg)
+	var holder := Node3D.new()
+	holder.position = Vector3(cos(a) * dist, 0.0, sin(a) * dist)
+	# 绕垂直于径向的水平轴往外倾；再绕自身竖轴转一点，让各柱棱面朝向错开
+	holder.rotation_degrees = Vector3(tilt_deg * sin(a), angle_deg * 1.7, -tilt_deg * cos(a))
+	parent.add_child(holder)
+
+	var body := CylinderMesh.new()
+	body.radial_segments = 6
+	body.rings = 0
+	body.bottom_radius = radius
+	body.top_radius = radius * 0.84
+	body.height = height * 0.70
+	var bm := MeshInstance3D.new()
+	bm.mesh = body
+	bm.material_override = mat
+	bm.position.y = height * 0.35
+	holder.add_child(bm)
+
+	var tip := CylinderMesh.new()
+	tip.radial_segments = 6
+	tip.rings = 0
+	tip.bottom_radius = radius * 0.84
+	tip.top_radius = 0.0
+	tip.height = height * 0.30
+	var tm := MeshInstance3D.new()
+	tm.mesh = tip
+	tm.material_override = mat
+	tm.position.y = height * 0.85
+	holder.add_child(tm)
+
+
+## 水晶圣所的石头基座：两级八角石台 + 点缀色金边束带 + 发光法阵圆盘（不随水晶旋转）
+func _build_crystal_pedestal(cpal: Dictionary) -> void:
+	var rock_c: Color = map_def.get("palette", {}).get("rock", Color(0.30, 0.32, 0.38))
+	var stone_d := _stone_mat(rock_c.darkened(0.18), 0.92)
+	var stone_l := _stone_mat(rock_c.lightened(0.10), 0.88)
+	var gold := _crystal_mat((cpal["accent"] as Color).darkened(0.15), 0.55)
+	gold.metallic = 0.55
+	gold.roughness = 0.32
+	gold.rim_enabled = false
+	var rune := _flat_mat((cpal["glow"] as Color).lightened(0.25), 1.5)
+
+	var tiers := [
+		{"y": 0.15, "h": 0.30, "rb": 1.42, "rt": 1.30, "m": stone_d},
+		{"y": 0.42, "h": 0.24, "rb": 1.24, "rt": 1.12, "m": stone_l},
+	]
+	for t in tiers:
+		var cm := CylinderMesh.new()
+		cm.radial_segments = 8
+		cm.rings = 0
+		cm.bottom_radius = float(t["rb"])
+		cm.top_radius = float(t["rt"])
+		cm.height = float(t["h"])
+		var mi := MeshInstance3D.new()
+		mi.mesh = cm
+		mi.material_override = t["m"]
+		mi.position.y = float(t["y"])
+		_home_root.add_child(mi)
+
+	var band := CylinderMesh.new()
+	band.radial_segments = 8
+	band.rings = 0
+	band.bottom_radius = 1.31
+	band.top_radius = 1.31
+	band.height = 0.07
+	var bm := MeshInstance3D.new()
+	bm.mesh = band
+	bm.material_override = gold
+	bm.position.y = 0.295
+	_home_root.add_child(bm)
+
+	var plate := CylinderMesh.new()
+	plate.radial_segments = 16
+	plate.rings = 0
+	plate.bottom_radius = 1.12
+	plate.top_radius = 1.12
+	plate.height = 0.06
+	var pm := MeshInstance3D.new()
+	pm.mesh = plate
+	pm.material_override = stone_d
+	pm.position.y = 0.555
+	_home_root.add_child(pm)
+
+	var disc := CylinderMesh.new()
+	disc.radial_segments = 16
+	disc.rings = 0
+	disc.bottom_radius = 0.96
+	disc.top_radius = 0.96
+	disc.height = 0.03
+	var dm := MeshInstance3D.new()
+	dm.mesh = disc
+	dm.material_override = rune
+	dm.position.y = 0.60
+	_home_root.add_child(dm)
 
 
 ## 水晶头顶的血条：一块始终正对相机的 quad，填充宽度由着色器 ratio 控制，
@@ -1176,9 +1438,7 @@ func _build_home() -> void:
 func _build_home_bar() -> void:
 	_bar_root = Node3D.new()
 	_bar_root.name = "CrystalHealthBar"
-	var bar_y := 0.35
-	if _crystal != null:
-		bar_y += ModelLib.height_of(_crystal) * 3.2 + 0.55
+	var bar_y := CRYSTAL_BASE_Y + CRYSTAL_TOP_LOCAL + 0.50
 	_bar_root.position = Vector3(0.0, bar_y, 0.0)
 	_home_root.add_child(_bar_root)
 
@@ -1307,6 +1567,21 @@ func _lava_mat() -> ShaderMaterial:
 	m.set_shader_parameter("deep_col", pal.get("lava", Color(0.85, 0.22, 0.03)))
 	m.set_shader_parameter("hot_col", pal.get("lava_hot", Color(1.0, 0.66, 0.13)))
 	m.set_shader_parameter("glow", float(pal.get("lava_glow", 1.0)))
+	return m
+
+
+## 龙口瀑布材质：配色跟湖面完全一致，只是自发光再亮一档 —— 它是「正在砸下来」的那一截。
+func _lava_fall_mat() -> ShaderMaterial:
+	var pal: Dictionary = map_def.get("palette", {})
+	var deep: Color = pal.get("lava", Color(0.85, 0.22, 0.03))
+	var sh := Shader.new()
+	sh.code = "\n".join(LAVA_FALL_SHADER)
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	m.set_shader_parameter("crust_col", deep.darkened(0.52))
+	m.set_shader_parameter("deep_col", deep)
+	m.set_shader_parameter("hot_col", pal.get("lava_hot", Color(1.0, 0.66, 0.13)))
+	m.set_shader_parameter("glow", float(pal.get("lava_glow", 1.0)) * 1.05)
 	return m
 
 
@@ -2199,8 +2474,10 @@ func _hash01(v: float) -> float:
 
 
 ## 占位道具：专属模型还没做的地图先摆几块几何体撑场面，别让整张图空成一片草地。
-## kind：pad = 「待建区域」标记、obelisk = 方尖碑（地图地标）。
+## kind：pad = 「待建区域」标记、obelisk = 方尖碑（地图地标）、dragonhead = 熔岩湖口的龙首。
 ## 这些格子已经在 _make_decor 里记成 "P"，不会和布防台 / 塔重叠。
+## 可选的 shift（Vector2(x, z)，世界单位）把道具从格心挪开一点 —— 龙首必须正对湖心，
+## 而湖心的中轴正好落在两格的接缝上，光靠 cell 只能偏半格。
 func _build_props() -> void:
 	if _props.is_empty():
 		return
@@ -2213,6 +2490,8 @@ func _build_props() -> void:
 		if not in_bounds(c):
 			continue
 		var base := cell_to_world(c)
+		var sh: Vector2 = p.get("shift", Vector2.ZERO)
+		base += Vector3(sh.x, 0.0, sh.y)
 		match str(p.get("kind", "pad")):
 			"obelisk":
 				_build_obelisk(root, base)
@@ -2222,6 +2501,8 @@ func _build_props() -> void:
 				_build_ice_spikes(root, base)
 			"brazier":
 				_build_brazier(root, base)
+			"dragonhead":
+				_build_dragon_head(root, base)
 			_:
 				_build_placeholder_pad(root, base)
 
@@ -2367,10 +2648,13 @@ func _build_brazier(root: Node3D, base: Vector3) -> void:
 ## 冰晶群：复用 Kenney 的大水晶模型（和水晶基地同一个），染成冰蓝 + 一盏冷光。
 ## 对应参考图右上角那丛蓝色晶柱。
 func _build_crystal(root: Node3D, base: Vector3) -> void:
+	var cpal := _crystal_palette()
+	var cmain: Color = cpal["main"]
+	var clight: Color = cpal["light"]
 	var n := ModelLib.instance("detail-crystal-large")
 	if n != null:
 		n.scale = Vector3(3.6, 3.6, 3.6)
-		ModelLib.tint(n, Color(0.50, 0.92, 1.0))
+		ModelLib.tint(n, clight)
 		n.position = base + Vector3(0.0, 0.02, 0.0)
 		n.rotation_degrees = Vector3(0.0, 24.0, 0.0)
 		root.add_child(n)
@@ -2378,16 +2662,323 @@ func _build_crystal(root: Node3D, base: Vector3) -> void:
 	var small := ModelLib.instance("detail-crystal-large")
 	if small != null:
 		small.scale = Vector3(1.9, 2.4, 1.9)
-		ModelLib.tint(small, Color(0.62, 0.96, 1.0))
+		ModelLib.tint(small, cmain)
 		small.position = base + Vector3(0.85, 0.0, 0.55)
 		small.rotation_degrees = Vector3(0.0, -32.0, 0.0)
 		root.add_child(small)
 	var light := OmniLight3D.new()
-	light.light_color = Color(0.45, 0.88, 1.0)
+	light.light_color = cpal["glow"]
 	light.light_energy = 1.6
 	light.omni_range = 8.0
 	light.position = base + Vector3(0.0, 1.4, 0.0)
 	root.add_child(light)
+
+
+## 龙首地标：熔岩湖北崖上探出来的一颗玄武岩龙头，张着嘴把熔岩吐进湖里。
+## 参考图里湖口就是一颗嵌在崖壁里的龙首：上颚压着下颚，火瀑从两颗獠牙之间垂下去，
+## 砸在龙头正前方的湖面上。纯几何体拼成（低面数球 + 方梁，裂纹 / 眼睛是自发光细条），
+## 不挡路、不占塔位；整颗头压在北崖上，只有下颌探到湖口。
+func _build_dragon_head(root: Node3D, base: Vector3) -> void:
+	var pal: Dictionary = map_def.get("palette", {})
+	var lava_c: Color = pal.get("lava", Color(0.88, 0.24, 0.03))
+	var hot_c: Color = pal.get("lava_hot", Color(1.0, 0.70, 0.16))
+	# 参考图里的龙首是冷蓝灰鳞甲 + 近黑鬃毛 + 金角红眼，跟暖色地面正好反着来
+	var scale_c := Color(0.30, 0.34, 0.40)
+	var scale := _stone_mat(scale_c, 0.92)
+	var scale_d := _stone_mat(scale_c.darkened(0.45), 0.96)
+	var scale_l := _stone_mat(scale_c.lightened(0.20), 0.88)
+	var mane_m := _stone_mat(Color(0.07, 0.07, 0.09), 0.98)
+	var mane_r := _stone_mat(Color(0.38, 0.06, 0.05), 0.92)
+	var gold := _stone_mat(Color(0.84, 0.60, 0.18), 0.42)
+	gold.metallic = 0.55
+	gold.emission_enabled = true
+	gold.emission = Color(0.55, 0.34, 0.08)
+	gold.emission_energy_multiplier = 0.30
+	var bone := _stone_mat(Color(0.88, 0.84, 0.72), 0.62)
+	var socket := _flat_mat(Color(0.10, 0.02, 0.02), 0.4)
+	var hot := _flat_mat(hot_c, 2.1)
+	var maw := _flat_mat(Color(1.0, 0.45, 0.06), 1.9)
+	var eye := _flat_mat(Color(1.0, 0.12, 0.05), 3.6)
+	var gem := _flat_mat(Color(1.0, 0.20, 0.08), 3.0)
+
+	var head := Node3D.new()
+	head.name = "DragonHead"
+	head.position = base
+	# 参考图里是正面朝观的龙首：镜头从 49° 俯下来，头仰起 17° 才能把脸和嘴一起端给玩家
+	head.rotation.x = -0.30
+	root.add_child(head)
+
+	# 颈根：半截脖子从熔岩里拱起来，下半截直接沉进湖面
+	_blob(head, scale_d, Vector3(0.0, 0.42, -0.85), Vector3(2.05, 0.48, 1.25), 0.0)
+	_blob(head, scale, Vector3(0.0, 1.02, -0.95), Vector3(1.70, 0.60, 1.10), 0.25)
+	_blob(head, scale, Vector3(0.0, 1.72, -0.80), Vector3(1.35, 0.55, 0.90), -0.2)
+
+	# 脸：一块朝 +Z 的宽脸板 + 两侧腮骨，正面看是一张方阔的龙脸
+	_blob(head, scale, Vector3(0.0, 2.55, 0.30), Vector3(1.72, 0.82, 0.78), 0.0)
+	_blob(head, scale_d, Vector3(0.0, 2.15, -0.62), Vector3(1.45, 0.78, 0.85), 0.4)
+	_blob(head, scale_l, Vector3(0.0, 3.02, 0.50), Vector3(0.78, 0.38, 0.52), 0.0)
+	_blob(head, scale_d, Vector3(-1.22, 2.22, 0.32), Vector3(0.55, 0.55, 0.58), 0.2)
+	_blob(head, scale_d, Vector3(1.22, 2.22, 0.32), Vector3(0.55, 0.55, 0.58), -0.2)
+
+	# 吻部：短而宽，鼻梁从两眼之间压下来，鼻尖一小块亮鳞
+	_blob(head, scale, Vector3(0.0, 2.50, 1.02), Vector3(0.90, 0.48, 0.48), 0.0)
+	_blob(head, scale_l, Vector3(0.0, 2.40, 1.42), Vector3(0.60, 0.34, 0.26), 0.0)
+	for i in range(2):
+		var nx: float = 1.0 if i == 0 else -1.0
+		_blob(head, scale_d, Vector3(0.25 * nx, 2.47, 1.60), Vector3(0.10, 0.07, 0.07), 0.0)
+
+	# 眉骨 + 红眼：两道厚棱从鼻梁压向眼后，眼皮再压住眼球上缘，眼神才凶
+	for i in range(2):
+		var sx: float = 1.0 if i == 0 else -1.0
+		_beam(head, 0.48, 0.28, Vector3(0.16 * sx, 3.04, 0.78),
+			Vector3(1.20 * sx, 2.78, 0.66), scale_d)
+		_blob(head, socket, Vector3(0.76 * sx, 2.78, 0.94), Vector3(0.36, 0.30, 0.26), 0.0)
+		_blob(head, eye, Vector3(0.78 * sx, 2.82, 1.08), Vector3(0.23, 0.17, 0.18), 0.0)
+		# 上眼皮：一条斜压的暗石棱，把红眼切成吊梢的凶眼
+		_beam(head, 0.50, 0.13, Vector3(0.30 * sx, 3.02, 1.06),
+			Vector3(0.98 * sx, 2.94, 0.96), scale_d)
+
+	# 嘴：横着张开的宽口；上唇是一块厚颚板，口腔深处整片熔岩
+	_bridge_part(head, Vector3(2.05, 0.30, 0.80), Vector3(0.0, 1.98, 1.20), scale_d)
+	_bridge_part(head, Vector3(1.72, 0.78, 0.52), Vector3(0.0, 1.52, 0.98), maw)
+	_bridge_part(head, Vector3(1.62, 0.50, 0.40), Vector3(0.0, 1.60, 0.72), scale_d)
+	# 嘴缝最亮的一线 + 两侧暗唇，从侧面看不到悬空的发光板
+	_bridge_part(head, Vector3(1.55, 0.10, 0.10), Vector3(0.0, 1.79, 1.56), hot)
+	_bridge_part(head, Vector3(0.18, 0.55, 0.90), Vector3(0.92, 1.72, 1.10), scale_d)
+	_bridge_part(head, Vector3(0.18, 0.55, 0.90), Vector3(-0.92, 1.72, 1.10), scale_d)
+	# 下颚：石梁往前下方伸，颚尖托着下巴
+	_beam(head, 1.90, 0.34, Vector3(0.0, 1.62, 0.20), Vector3(0.0, 1.10, 1.02), scale)
+	_blob(head, scale, Vector3(0.0, 1.08, 1.06), Vector3(0.92, 0.32, 0.38), 0.0)
+
+	# 獠牙：上排六颗、下排四颗，骨白色，卡在橙光前面；外侧几颗露在熔岩柱两边
+	for i in range(6):
+		var tx := -0.98 + 0.392 * float(i)
+		var tz := 1.46 if i % 2 == 0 else 1.30
+		_taper(head, bone, Vector3(tx, 1.88, tz),
+			Vector3(tx, 1.48, tz + 0.02), 0.095, 0.0)
+	for i in range(4):
+		var lx := -0.80 + 0.535 * float(i)
+		_taper(head, bone, Vector3(lx, 1.30, 1.18),
+			Vector3(lx, 1.62, 1.16), 0.082, 0.0)
+
+	# 鬃毛：参考图里最醒目的就是脑后那一蓬黑色火苗。先垫一团黑底，再插一圈长刺。
+	_blob(head, mane_m, Vector3(0.0, 2.62, -1.00), Vector3(1.60, 1.15, 0.62), 0.0)
+	_blob(head, mane_m, Vector3(0.0, 2.90, -0.75), Vector3(1.38, 1.05, 0.72), 0.0)
+	_taper(head, mane_m, Vector3(0.0, 3.30, -0.85), Vector3(0.0, 4.75, -1.55), 0.30, 0.0)
+	var mane := [
+		[Vector3(0.50, 3.36, -0.90), Vector3(1.10, 4.58, -1.60), 0.23],
+		[Vector3(0.38, 3.25, -0.85), Vector3(0.86, 4.46, -1.52), 0.27],
+		[Vector3(0.74, 3.08, -0.80), Vector3(1.50, 4.10, -1.42), 0.24],
+		[Vector3(1.04, 2.86, -0.70), Vector3(2.00, 3.72, -1.28), 0.21],
+		[Vector3(1.24, 2.58, -0.55), Vector3(2.34, 3.20, -1.08), 0.18],
+		[Vector3(1.36, 2.28, -0.35), Vector3(2.36, 2.72, -0.88), 0.15],
+		[Vector3(1.42, 2.02, -0.20), Vector3(2.28, 2.28, -0.64), 0.13],
+	]
+	for m in mane:
+		for s in [1.0, -1.0]:
+			var a: Vector3 = m[0]
+			var b: Vector3 = m[1]
+			a.x *= s
+			b.x *= s
+			_taper(head, mane_m, a, b, float(m[2]), 0.0)
+	# 黑鬃之间夹几条暗红发丝，跟参考图一样透出一点血色
+	var red_tufts := [
+		[Vector3(0.20, 3.28, -0.72), Vector3(0.46, 4.34, -1.28), 0.12],
+		[Vector3(0.84, 2.98, -0.62), Vector3(1.56, 3.68, -1.10), 0.10],
+	]
+	for m in red_tufts:
+		for s in [1.0, -1.0]:
+			var a: Vector3 = m[0]
+			var b: Vector3 = m[1]
+			a.x *= s
+			b.x *= s
+			_taper(head, mane_r, a, b, float(m[2]), 0.0)
+
+	# 金角：又粗又亮，从鬃毛两侧挑出去；角尖往后收，别顶出取景框
+	for i in range(2):
+		var gx: float = 1.0 if i == 0 else -1.0
+		_taper(head, gold, Vector3(1.04 * gx, 3.05, 0.10),
+			Vector3(1.80 * gx, 3.74, -0.34), 0.28, 0.17)
+		_taper(head, gold, Vector3(1.80 * gx, 3.74, -0.34),
+			Vector3(2.42 * gx, 3.96, -0.84), 0.17, 0.02)
+		_taper(head, gold, Vector3(1.44 * gx, 2.58, -0.14),
+			Vector3(1.94 * gx, 2.94, -0.54), 0.10, 0.0)
+
+	# 额心红玉：参考图鬃毛前端那一点红金，远看像第三只眼
+	_blob(head, gold, Vector3(0.0, 3.20, 0.92), Vector3(0.26, 0.20, 0.16), 0.0)
+	_blob(head, gem, Vector3(0.0, 3.22, 1.02), Vector3(0.14, 0.11, 0.10), 0.0)
+
+	# 亮鳞片：额头和两腮各贴几块浅色石片，脸不至于是一整块灰
+	_blob(head, scale_l, Vector3(0.0, 3.16, 0.52), Vector3(0.42, 0.16, 0.30), 0.3)
+	_blob(head, scale_l, Vector3(0.98, 2.38, 0.62), Vector3(0.26, 0.20, 0.22), 0.4)
+	_blob(head, scale_l, Vector3(-0.98, 2.38, 0.62), Vector3(0.26, 0.20, 0.22), -0.4)
+
+	# 颏下须：四根浅灰短须，龙脸才有下巴的层次
+	for i in range(4):
+		var bx := -0.48 + 0.32 * float(i)
+		_taper(head, scale_l, Vector3(bx, 1.12, 1.02), Vector3(bx * 1.25, 0.80, 1.18), 0.075, 0.0)
+
+	# 龙口：火瀑从下唇的位置垂下去，别从上颚就开始倒 —— 上排獠牙要露在熔岩上面
+	var gate := head.basis * Vector3(0.0, 1.60, 1.48)
+	# 火瀑 / 落点 / 灯光都挂在未旋转的 fx 节点上：熔岩要笔直垂进湖里，不能跟着头一起翘
+	var fx := Node3D.new()
+	fx.name = "DragonFire"
+	fx.position = base
+	root.add_child(fx)
+	# 落点：龙口正前方、湖心偏北的那一格熔岩。火瀑斜着甩出去，落点在龙头前面，
+	# 俯视时既不会被下巴挡住，也不会糊在崖壁上。地形表要是改了，退回到最近的一格熔岩。
+	var land := Vector3(0.0, WATER_Y + 0.07, 2.55)
+	if not _is_lava(world_to_cell(base + land)):
+		var best := 1e9
+		for k in _lava_set.keys():
+			var w := cell_to_world(Vector2i(k))
+			var d := Vector2(w.x - base.x, w.z - base.z).length()
+			if d < best:
+				best = d
+				land = Vector3(w.x - base.x, WATER_Y + 0.07, w.z - base.z)
+
+	_build_lava_fall(fx, gate, land)
+	_build_lava_splash(fx, land, lava_c, hot_c)
+
+	# 龙口一盏橙光：照亮下颚和湖口那一圈灰烬；落点再补一盏弱的，火瀑才「有热度」
+	var light := OmniLight3D.new()
+	light.light_color = hot_c
+	light.light_energy = 1.8
+	light.omni_range = 7.5
+	light.position = gate + Vector3(0.0, -0.10, 0.20)
+	fx.add_child(light)
+
+	var light2 := OmniLight3D.new()
+	light2.light_color = lava_c
+	light2.light_energy = 0.9
+	light2.omni_range = 6.0
+	light2.position = land + Vector3(0.0, 0.55, 0.0)
+	fx.add_child(light2)
+
+
+## 龙口火瀑：一条从上下颚之间垂到湖面的曲面薄带，UV.y 顺着落流方向，
+## 交给 LAVA_FALL_SHADER 让纹理一节节往下冲；上宽下窄、两侧压暗，才不像一块硬纸板。
+func _build_lava_fall(parent: Node3D, gate: Vector3, land: Vector3) -> void:
+	# 控制点往前上方抬一点：熔岩离开龙口先被「吐」出去，再砸下去，比直上直下更像活物
+	var ctrl := (gate + land) * 0.5 + Vector3(0.0, 0.12, 0.25)
+	var steps := 12
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var prev_l := Vector3.ZERO
+	var prev_r := Vector3.ZERO
+	for i in range(steps + 1):
+		var t := float(i) / float(steps)
+		var c := _bez2(gate, ctrl, land, t)
+		var hw := lerpf(0.46, 0.85, t)
+		var l := c - Vector3(hw, 0.0, 0.0)
+		var r := c + Vector3(hw, 0.0, 0.0)
+		if i > 0:
+			var v0 := float(i - 1) / float(steps)
+			_fall_quad(st, prev_l, prev_r, r, l, v0, t)
+		prev_l = l
+		prev_r = r
+	var mi := MeshInstance3D.new()
+	mi.name = "LavaFall"
+	mi.mesh = st.commit()
+	mi.material_override = _lava_fall_mat()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+
+
+## 落点：一圈半透明的亮斑 + 八根向外溅起的熔岩刺，砸进湖面的那一下才有冲劲
+func _build_lava_splash(parent: Node3D, land: Vector3, lava_c: Color, hot_c: Color) -> void:
+	var plash := MeshInstance3D.new()
+	plash.name = "LavaSplash"
+	var cm := CylinderMesh.new()
+	cm.top_radius = 1.00
+	cm.bottom_radius = 1.00
+	cm.height = 0.02
+	cm.radial_segments = 16
+	plash.mesh = cm
+	var pm := _flat_mat(hot_c, 1.0)
+	pm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pm.albedo_color.a = 0.28
+	plash.material_override = pm
+	plash.position = land + Vector3(0.0, 0.02, 0.0)
+	plash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(plash)
+
+	var spike := _flat_mat(lava_c, 2.0)
+	for i in range(8):
+		var a := TAU * float(i) / 8.0 + 0.31
+		var r0 := 0.82
+		var r1 := 1.14 + 0.14 * float(i % 3)
+		var lift := 0.22 + 0.09 * float((i * 5) % 4)
+		_taper(parent, spike,
+			land + Vector3(cos(a) * r0, 0.02, sin(a) * r0),
+			land + Vector3(cos(a) * r1, lift, sin(a) * r1), 0.075, 0.0)
+
+
+## 二次贝塞尔：火瀑的中轴线
+func _bez2(a: Vector3, b: Vector3, c: Vector3, t: float) -> Vector3:
+	var u := 1.0 - t
+	return a * (u * u) + b * (2.0 * u * t) + c * (t * t)
+
+
+## 火瀑的一段四边形：u 横跨带宽，v 沿落流方向（0 = 龙口，1 = 落点）
+func _fall_quad(st: SurfaceTool, l0: Vector3, r0: Vector3, r1: Vector3, l1: Vector3,
+		v0: float, v1: float) -> void:
+	var quad := [[l0, Vector2(0.0, v0)], [r0, Vector2(1.0, v0)],
+		[r1, Vector2(1.0, v1)], [l1, Vector2(0.0, v1)]]
+	var order := [0, 1, 2, 0, 2, 3]
+	for o in order:
+		st.set_uv(quad[o][1])
+		st.add_vertex(quad[o][0])
+
+
+## 低面数石球：挤扁 / 拉长都靠 non-uniform scale，一块就是一颗石头
+func _blob(parent: Node3D, mat: Material, pos: Vector3, sc: Vector3, spin: float = 0.0) -> void:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 1.0
+	sm.height = 2.0
+	sm.radial_segments = 8
+	sm.rings = 4
+	mi.mesh = sm
+	mi.material_override = mat
+	mi.position = pos
+	mi.scale = sc
+	mi.rotation.y = spin
+	parent.add_child(mi)
+
+
+## 两点之间的锥形石柱：r1 在 a 端、r2 在 b 端（0 就是尖）。龙角 / 獠牙 / 裂纹都用它
+func _taper(parent: Node3D, mat: Material, a: Vector3, b: Vector3,
+		r1: float, r2: float) -> void:
+	var dir := b - a
+	var ln := dir.length()
+	if ln <= 0.0001:
+		return
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = r2
+	cm.bottom_radius = r1
+	cm.height = ln
+	cm.radial_segments = 6
+	mi.mesh = cm
+	mi.material_override = mat
+	mi.position = (a + b) * 0.5
+	var up := dir / ln
+	var axis := Vector3.UP.cross(up)
+	if axis.length() > 0.0001:
+		mi.basis = Basis(axis.normalized(), Vector3.UP.angle_to(up))
+	elif up.y < 0.0:
+		mi.basis = Basis(Vector3.RIGHT, PI)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+
+
+## 石头材质：不做自发光，靠太阳压出亮面 / 暗面
+func _stone_mat(col: Color, rough: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = rough
+	return m
 
 
 ## 冰刺：几根白色锥体从雪里斜刺出来（参考图下缘那种碎冰）。
@@ -2947,6 +3538,17 @@ func tower_at(c: Vector2i):
 	return towers.get(idx(c), null)
 
 
+## 熔心喷发把这一格塔位永久封死：记进 sealed 之后，can_place() 会一直拒绝它
+func seal_slot(c: Vector2i) -> void:
+	if not in_bounds(c):
+		return
+	sealed[idx(c)] = true
+
+
+func is_sealed(c: Vector2i) -> bool:
+	return in_bounds(c) and sealed.has(idx(c))
+
+
 ## 只能建在「布防台」上：外圈、基地、路线格与普通草地都不行
 func can_place(c: Vector2i) -> bool:
 	if not in_bounds(c):
@@ -2958,6 +3560,8 @@ func can_place(c: Vector2i) -> bool:
 	if is_path(c):
 		return false
 	if not is_build_slot(c):
+		return false
+	if is_sealed(c):
 		return false
 	if is_blocked(c):
 		return false

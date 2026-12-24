@@ -34,8 +34,8 @@ var ice_opened: bool = false
 ## 开发用开关，由上帝模式面板控制；换图 / 重开走 reset() 自动关掉。
 var crystal_invincible: bool = false
 
-## 跨地图：**什么都不继承**。前往下一张地图时金币 / 焰心（水晶生命）都回到初始值，
-## 塔和卡牌 buff 也不带过去 —— 每张图都是一局全新的防守（见 Main.go_to_next_map）。
+## 跨地图：金币 / 焰心（水晶生命）/ 塔 / 波次都从头开始，
+## 但遗物（卡牌 buff、已拿卡牌计数）会带到下一张图 —— 见 carry_relics() / take_carried_relics()。
 
 ## Roguelike 全局增益，卡牌会修改这里的值
 var buffs := {
@@ -44,7 +44,6 @@ var buffs := {
 	"rate": 1.0,     # 攻速倍率
 	"slow": 1.0,     # 减速效果倍率
 	"splash": 1.0,   # 溅射范围倍率
-	"gold_wave": 0,  # 每波结束额外金币
 	"crit": 0.0,     # 暴击概率
 	"interest": 0.0, # 每波结束金币利息比例
 	"tower_dmg": {}, # 按塔类型(Tower.Kind)的额外伤害倍率
@@ -66,6 +65,28 @@ var buffs := {
 	"refund": 0.5,       # 出售返还比例
 }
 
+## 跨地图带走的遗物暂存区：切场景前由 Main 写入，新场景 _ready() 里取走并清空。
+## 只放在 autoload 上，因为 Main 会随着 change_scene_to_file 一起被释放。
+var carried_buffs: Dictionary = {}
+var carried_cards: Dictionary = {}
+
+
+## 切图前打包遗物；deep copy 防止下一场景 reset() 把同一份字典清空。
+func carry_relics(buffs_in: Dictionary, cards_in: Dictionary) -> void:
+	carried_buffs = buffs_in.duplicate(true)
+	carried_cards = cards_in.duplicate(true)
+
+
+## 新场景开局取回遗物，取完立即清空，避免「重新开始」误继承上一轮。
+func take_carried_relics() -> Dictionary:
+	var out := {
+		"buffs": carried_buffs.duplicate(true),
+		"cards": carried_cards.duplicate(true),
+	}
+	carried_buffs = {}
+	carried_cards = {}
+	return out
+
 
 func reset() -> void:
 	gold = START_GOLD
@@ -83,7 +104,6 @@ func reset() -> void:
 		"rate": 1.0,
 		"slow": 1.0,
 		"splash": 1.0,
-		"gold_wave": 0,
 		"crit": 0.0,
 		"interest": 0.0,
 		"tower_dmg": {},

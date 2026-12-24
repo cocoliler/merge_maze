@@ -1,10 +1,18 @@
 extends Node
 ## 程序化音效系统：不依赖外部音频文件，用代码合成短音效。
 ## 通过 autoload 注册为单例 Sound，任意处调用 Sound.play("shoot") 即可。
+##
+## 音色约定（避免刺耳）：
+##   - 基频都压在中低频（约 50~600Hz），不再用 1kHz 上下的纯高频正弦；
+##   - 每个音效首尾都做 2~25ms 淡入淡出 + 峰值归一化，避免硬起音「啪」声和削波失真；
+##   - 噪声类（爆炸 / 死亡）先经过低通滤成闷响的棕噪，不再直接播放白噪嘶声；
+##   - play() 额外加统一衰减，想整体调音量只改 MASTER_TRIM_DB。
 
 const SAMPLE_RATE := 22050
 ## 同时存在的播放器上限：子弹密集时如果无限 new 会一直堆节点
 const MAX_PLAYERS := 12
+## 全局音量微调：合成音色本身已经变柔，这里再整体压一点，避免叠音时发冲
+const MASTER_TRIM_DB := -2.0
 
 var _players: Array[AudioStreamPlayer] = []
 var _streams: Dictionary = {}
@@ -21,6 +29,7 @@ func _ready() -> void:
 		"leak": _leak(),
 		"levelup": _levelup(),
 		"click": _click(),
+		"coin": _coin(),
 		"death": _death(),
 	}
 
@@ -32,7 +41,7 @@ func play(sound_name: String, volume_db: float = 0.0) -> void:
 		return
 	var p := _get_player()
 	p.stream = s
-	p.volume_db = volume_db
+	p.volume_db = volume_db + MASTER_TRIM_DB
 	p.play()
 
 
@@ -58,7 +67,7 @@ func _get_player() -> AudioStreamPlayer:
 	return p
 
 
-# ---------------------------------------------------------------- 合成
+# ---------------------------------------------------------------- 合成工具
 
 static func _to_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
 	var wav := AudioStreamWAV.new()
@@ -81,100 +90,229 @@ static func _buf(dur: float) -> PackedFloat32Array:
 	return s
 
 
+## 一阶低通：cutoff 越低越闷，passes 多次滤波更柔
+static func _lowpass(s: PackedFloat32Array, cutoff: float, passes: int = 1) -> void:
+	var a := 1.0 - exp(-TAU * cutoff / float(SAMPLE_RATE))
+	for _p in range(passes):
+		var y := 0.0
+		for i in range(s.size()):
+			y += a * (s[i] - y)
+			s[i] = y
+
+
+## 收尾：首尾淡入淡出防止爆音，再按峰值归一化（同时保留各音效的相对响度）
+static func _finish(s: PackedFloat32Array, peak: float, attack_sec: float = 0.004,
+		release_sec: float = 0.012) -> AudioStreamWAV:
+	var n := s.size()
+	var att := maxi(1, int(attack_sec * SAMPLE_RATE))
+	var rel := maxi(1, int(release_sec * SAMPLE_RATE))
+	var mx := 0.0001
+	for i in range(n):
+		var v := s[i]
+		if i < att:
+			v *= float(i) / float(att)
+		if i > n - 1 - rel:
+			v *= clampf(float(n - 1 - i) / float(rel), 0.0, 1.0)
+		s[i] = v
+		var av := absf(v)
+		if av > mx:
+			mx = av
+	var k := peak / mx
+	for i in range(n):
+		s[i] *= k
+	return _to_wav(s)
+
+
+## 平滑包络：起步慢起、中段回落，适合铺底音色
+static func _swell_env(k: float, attack: float, power: float) -> float:
+	if k <= 0.0 or k >= 1.0:
+		return 0.0
+	if k < attack:
+		var x := k / attack
+		return x * x * (3.0 - 2.0 * x)
+	return pow(1.0 - (k - attack) / (1.0 - attack), power)
+
+
+# ---------------------------------------------------------------- 各音效
+
+## 射击：低短的气流「笃」声，音高快速下滑，取代原来 760Hz 的尖啸
 static func _shoot() -> AudioStreamWAV:
-	var s := _buf(0.07)
-	for i in range(s.size()):
+	var s := _buf(0.075)
+	var n := s.size()
+	for i in range(n):
+		var k := float(i) / float(n)
 		var t := float(i) / SAMPLE_RATE
-		var env := pow(1.0 - float(i) / s.size(), 2.0)
-		s[i] = sin(TAU * 760.0 * t) * 0.7 * env
-	return _to_wav(s)
+		var f := lerpf(420.0, 230.0, k)
+		var env := pow(1.0 - k, 2.2)
+		var body := sin(TAU * f * t) * 0.75 + sin(TAU * (f * 0.5) * t) * 0.25
+		s[i] = body * env
+	_lowpass(s, 1600.0, 1)
+	return _finish(s, 0.46, 0.003, 0.014)
 
 
+## 命中：闷实的小鼓点（180Hz 主音 + 90Hz 低频衬底）
 static func _hit() -> AudioStreamWAV:
-	var s := _buf(0.06)
-	for i in range(s.size()):
+	var s := _buf(0.065)
+	var n := s.size()
+	for i in range(n):
+		var k := float(i) / float(n)
 		var t := float(i) / SAMPLE_RATE
-		var env := pow(1.0 - float(i) / s.size(), 3.0)
-		s[i] = sin(TAU * 320.0 * t) * 0.6 * env
-	return _to_wav(s)
+		var env := pow(1.0 - k, 3.0)
+		s[i] = (sin(TAU * 175.0 * t) * 0.7 + sin(TAU * 88.0 * t) * 0.3) * env
+	_lowpass(s, 1100.0, 1)
+	return _finish(s, 0.48, 0.003, 0.012)
 
 
+## 爆炸：低频闷响（低通棕噪 + 下滑低音），不再用未经滤波的白噪声嘶声
 static func _explosion() -> AudioStreamWAV:
-	var s := _buf(0.30)
-	var seed_v := 0
-	for i in range(s.size()):
+	var s := _buf(0.34)
+	var n := s.size()
+	var seed_v := 12345
+	var lp1 := 0.0
+	var lp2 := 0.0
+	var a1 := 1.0 - exp(-TAU * 520.0 / float(SAMPLE_RATE))
+	var a2 := 1.0 - exp(-TAU * 180.0 / float(SAMPLE_RATE))
+	for i in range(n):
+		var k := float(i) / float(n)
 		var t := float(i) / SAMPLE_RATE
-		var env := pow(1.0 - float(i) / s.size(), 2.5)
+		var env := _swell_env(k, 0.04, 2.0)
 		seed_v = (seed_v * 1103515245 + 12345) & 0x7fffffff
-		var noise := (float(seed_v % 1000) / 500.0 - 1.0)
-		s[i] = (noise * 0.9 + sin(TAU * 120.0 * t) * 0.3) * env
-	return _to_wav(s)
+		var white := float(seed_v % 1000) / 500.0 - 1.0
+		lp1 += a1 * (white - lp1)
+		lp2 += a2 * (white - lp2)
+		var f := lerpf(88.0, 42.0, k)
+		var boom := sin(TAU * f * t) * 0.55
+		s[i] = (lp1 * 1.9 + lp2 * 2.6 + boom) * env
+	_lowpass(s, 650.0, 1)
+	return _finish(s, 0.62, 0.005, 0.03)
 
 
+## 建塔：低沉的落石「咚」声（165→115Hz）
 static func _place() -> AudioStreamWAV:
-	var s := _buf(0.09)
-	for i in range(s.size()):
+	var s := _buf(0.10)
+	var n := s.size()
+	for i in range(n):
+		var k := float(i) / float(n)
 		var t := float(i) / SAMPLE_RATE
-		var env := pow(1.0 - float(i) / s.size(), 2.0)
-		s[i] = sin(TAU * 210.0 * t) * 0.65 * env
-	return _to_wav(s)
+		var f := lerpf(165.0, 115.0, k)
+		var env := pow(1.0 - k, 2.0)
+		s[i] = (sin(TAU * f * t) * 0.75 + sin(TAU * 82.0 * t) * 0.25) * env
+	_lowpass(s, 900.0, 1)
+	return _finish(s, 0.46, 0.004, 0.018)
 
 
+## 出售：柔和下滑的「收回」提示音（340→190Hz）
 static func _sell() -> AudioStreamWAV:
-	var s := _buf(0.12)
-	for i in range(s.size()):
-		var t := float(i) / SAMPLE_RATE
-		var f := 520.0 - 260.0 * (float(i) / s.size())
-		var env := pow(1.0 - float(i) / s.size(), 2.0)
-		s[i] = sin(TAU * f * t) * 0.5 * env
-	return _to_wav(s)
+	var s := _buf(0.14)
+	var n := s.size()
+	var phase := 0.0
+	for i in range(n):
+		var k := float(i) / float(n)
+		var f := lerpf(340.0, 190.0, k)
+		phase += TAU * f / float(SAMPLE_RATE)
+		var env := _swell_env(k, 0.08, 1.8)
+		s[i] = (sin(phase) * 0.8 + sin(phase * 0.5) * 0.2) * env
+	_lowpass(s, 1200.0, 1)
+	return _finish(s, 0.42, 0.006, 0.02)
 
 
+## 开波 / 首领技能提示：温暖的低音号角式和弦（C3 + G3 + C4，慢起音）
 static func _wave() -> AudioStreamWAV:
-	var s := _buf(0.40)
-	for i in range(s.size()):
+	var s := _buf(0.42)
+	var n := s.size()
+	for i in range(n):
+		var k := float(i) / float(n)
 		var t := float(i) / SAMPLE_RATE
-		var env := pow(1.0 - float(i) / s.size(), 1.5)
-		s[i] = (sin(TAU * 180.0 * t) + sin(TAU * 270.0 * t) * 0.5) * 0.5 * env
-	return _to_wav(s)
+		var env := _swell_env(k, 0.14, 1.5)
+		var tone := sin(TAU * 130.8 * t) * 0.62 \
+			+ sin(TAU * 196.0 * t) * 0.28 \
+			+ sin(TAU * 261.6 * t) * 0.14
+		s[i] = tone * env
+	_lowpass(s, 850.0, 1)
+	return _finish(s, 0.44, 0.018, 0.03)
 
 
+## 漏怪 / 水晶受损：短促但柔和的降调警报（392→196Hz，带一点低八度）
 static func _leak() -> AudioStreamWAV:
-	var s := _buf(0.20)
-	for i in range(s.size()):
-		var t := float(i) / SAMPLE_RATE
-		var f := 620.0 - 380.0 * (float(i) / s.size())
-		var env := pow(1.0 - float(i) / s.size(), 2.0)
-		s[i] = sin(TAU * f * t) * 0.55 * env
-	return _to_wav(s)
-
-
-static func _levelup() -> AudioStreamWAV:
-	var s := _buf(0.16)
-	for i in range(s.size()):
-		var t := float(i) / SAMPLE_RATE
-		var env := sin(PI * float(i) / s.size())
-		var note := 520.0 if float(i) / s.size() < 0.5 else 780.0
-		s[i] = sin(TAU * note * t) * 0.5 * env
-	return _to_wav(s)
-
-
-static func _click() -> AudioStreamWAV:
-	var s := _buf(0.04)
-	for i in range(s.size()):
-		var t := float(i) / SAMPLE_RATE
-		var env := pow(1.0 - float(i) / s.size(), 3.0)
-		s[i] = sin(TAU * 980.0 * t) * 0.45 * env
-	return _to_wav(s)
-
-
-static func _death() -> AudioStreamWAV:
 	var s := _buf(0.24)
-	var seed_v := 0
-	for i in range(s.size()):
+	var n := s.size()
+	var phase := 0.0
+	for i in range(n):
+		var k := float(i) / float(n)
+		var f := lerpf(392.0, 196.0, k)
+		phase += TAU * f / float(SAMPLE_RATE)
+		var env := _swell_env(k, 0.06, 1.8)
+		s[i] = (sin(phase) * 0.72 + sin(phase * 0.5) * 0.28) * env
+	_lowpass(s, 1000.0, 1)
+	return _finish(s, 0.45, 0.005, 0.025)
+
+
+## 升级：柔和的三连上行钟音（C4 → E4 → G4），取代原来 520/780Hz 的尖亮双音
+static func _levelup() -> AudioStreamWAV:
+	var s := _buf(0.28)
+	var n := s.size()
+	var notes := [261.6, 329.6, 392.0]
+	var seg := n / 3
+	for i in range(n):
+		var idx := mini(i / seg, 2)
+		var local_k := float(i - idx * seg) / float(maxi(seg, 1))
 		var t := float(i) / SAMPLE_RATE
-		var env := pow(1.0 - float(i) / s.size(), 2.0)
+		var env := _swell_env(local_k, 0.12, 1.9)
+		# 相邻音交叠一点，听感连绵不突兀
+		var note_f: float = notes[idx]
+		var tail := 0.0
+		if idx > 0 and local_k < 0.25:
+			tail = sin(TAU * float(notes[idx - 1]) * t) * (0.35 * (1.0 - local_k * 4.0))
+		s[i] = (sin(TAU * note_f * t) * 0.8 + sin(TAU * note_f * 2.0 * t) * 0.12) * env + tail
+	_lowpass(s, 1500.0, 1)
+	return _finish(s, 0.42, 0.005, 0.02)
+
+
+## 点击：轻柔的木质「嗒」声（460Hz，极短），不再用 980Hz 的尖响
+static func _click() -> AudioStreamWAV:
+	var s := _buf(0.045)
+	var n := s.size()
+	for i in range(n):
+		var k := float(i) / float(n)
+		var t := float(i) / SAMPLE_RATE
+		var env := pow(1.0 - k, 3.0)
+		s[i] = (sin(TAU * 460.0 * t) * 0.72 + sin(TAU * 230.0 * t) * 0.28) * env
+	_lowpass(s, 1300.0, 1)
+	return _finish(s, 0.34, 0.003, 0.01)
+
+
+## 金币到账：两声短促温暖的「叮咚」（C5 → E5），加低通与柔起音，不再刺耳
+## 矿工塔每 5 秒响一次，音量由调用方压到 -11dB 以下，不会盖住战斗音。
+static func _coin() -> AudioStreamWAV:
+	var s := _buf(0.16)
+	var n := s.size()
+	var split := int(n * 0.45)
+	for i in range(n):
+		var k := float(i) / float(n)
+		var t := float(i) / SAMPLE_RATE
+		var note := 523.3 if i < split else 659.3
+		var local_k := float(i) / float(maxi(split, 1)) if i < split else float(i - split) / float(maxi(n - split, 1))
+		var env := _swell_env(local_k, 0.10, 2.2) if i < split else _swell_env(local_k, 0.10, 2.0)
+		s[i] = (sin(TAU * note * t) * 0.82 + sin(TAU * note * 2.0 * t) * 0.12) * env
+	_lowpass(s, 1900.0, 1)
+	return _finish(s, 0.36, 0.004, 0.02)
+
+
+## 死亡：低沉的「噗」声（下滑低音 + 低通棕噪），不再有白噪嘶声
+static func _death() -> AudioStreamWAV:
+	var s := _buf(0.26)
+	var n := s.size()
+	var seed_v := 54321
+	var lp := 0.0
+	var a := 1.0 - exp(-TAU * 420.0 / float(SAMPLE_RATE))
+	for i in range(n):
+		var k := float(i) / float(n)
+		var t := float(i) / SAMPLE_RATE
+		var env := _swell_env(k, 0.05, 1.9)
 		seed_v = (seed_v * 1103515245 + 12345) & 0x7fffffff
-		var noise := (float(seed_v % 1000) / 500.0 - 1.0)
-		s[i] = (noise * 0.6 + sin(TAU * 90.0 * t) * 0.3) * env
-	return _to_wav(s)
+		var white := float(seed_v % 1000) / 500.0 - 1.0
+		lp += a * (white - lp)
+		var f := lerpf(115.0, 55.0, k)
+		s[i] = (lp * 2.2 + sin(TAU * f * t) * 0.55) * env
+	_lowpass(s, 600.0, 1)
+	return _finish(s, 0.5, 0.005, 0.025)

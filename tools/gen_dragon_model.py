@@ -7,8 +7,9 @@
 参考图：橙红色身体 + 亮黄角/背刺 + 橙黄翼膜 + 张开露出白牙的嘴。
 翅膀做成「薄片双层」：翼膜左右各一层、绕序相反，避免开启背面剔除后从一边看不见。
 
-用法：python tools/gen_dragon_model.py
-产出：models/towers/dragon.glb
+用法：不再单独运行；由 tools/gen_tower_models.py 以模块方式 import 并调用 build()，
+      把火龙几何直接并进三级喷火塔模型。运行时已不加载 models/towers/dragon.glb，
+      直接运行本脚本仍会重新产出该文件（仅作归档用）。
 """
 
 import math

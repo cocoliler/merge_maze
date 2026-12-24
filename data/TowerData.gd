@@ -5,7 +5,7 @@ class_name TowerData
 ## 狙击塔 / 弹射塔已下线（2026-11-27）：狙击塔的「超远单体」被炮塔+闪电塔盖住，
 ## 弹射塔的「弹跳」和闪电塔的链式几乎重合，两座塔在实战里只是多两个按钮、多两条变异支线。
 ## 枚举直接删掉这两个值 —— 塔类型没有任何持久化（存档只存波数），改枚举不会撞老数据。
-enum Kind { ARROW, CANNON, FROST, TESLA, FLAME, POISON }
+enum Kind { ARROW, CANNON, FROST, TESLA, FLAME, POISON, MINER }
 
 const MAX_LEVEL := 3          # 最高等级：满级后可以「变异」（见 MUTATIONS）
 
@@ -33,6 +33,7 @@ const MUTATION_COST_COEF := 0.6
 const UNLOCK := {
 	Kind.ARROW: 1,
 	Kind.CANNON: 1,
+	Kind.MINER: 2,
 	Kind.FROST: 3,
 	Kind.FLAME: 4,
 	Kind.TESLA: 5,
@@ -73,10 +74,20 @@ const POISON_REFRESH := 0.50         # 每次给圈内敌人续的中毒时长�
                                      # （0.65 → 0.50：后续毒的尾巴也一起缩短，别让敌人跑出毒池还在掉血）
 const POISON_TICK := 0.25            # 毒池扫描敌人的间隔
 
+## 矿工塔（MINER）：经济塔，不靠输出吃饭。
+## · 开波期间每 MINER_TICK 秒挖出一次金币（波间休整不结算 —— 否则玩家靠挂机就能刷钱）；
+## · 它自己打死的敌人额外给一份赏金（普通击杀奖励照发，赏金是叠上去的）。
+## 升级同时抬高两项收益：采矿 ×(1 + MINER_LV_GROWTH × (等级-1))、赏金 ×(1 + MINER_BOUNTY_GROWTH × …)。
+## 回本节奏：Lv.1 约 3 波（≈2.4 分钟）；升级后每金币收益略降 —— 经济塔不该「越升越划算」。
+const MINER_TICK := 5.0
+const MINER_LV_GROWTH := 0.75
+const MINER_BOUNTY_GROWTH := 0.60
+
 ## 变异（Mutation）：塔升到满级（MAX_LEVEL）后，从 3 个方向里选一个，
 ## 永久决定这座塔的最终形态 —— 同一座塔只能变异一次，选完不能再改。
 ## mods 的字段含义（全部由 Tower._recalc() 统一结算）：
 ##   dmg_mul / rate_mul / range_mul / dot_mul → 乘在对应数值上（1.0 = 不变）
+##   mine_mul / bounty_mul → 乘在矿工塔的「每次采矿金币 / 击杀赏金」上（其它塔无意义）
 ##   splash_add / slow_add / chain_add / crit_add → 加在对应数值上
 ##   slow_set → 把减速**定死**在这个值（不叠基础塔的减速；霜环这类光环塔用）
 ## 顶层 "aura": true 表示这座塔变异后完全没有攻击方式，只在射程内铺冰雾 + 持续减速
@@ -204,6 +215,26 @@ const MUTATIONS := {
 			"tint": Color(0.42, 0.95, 0.55),
 		},
 	],
+	Kind.MINER: [
+		{
+			"id": "miner_vein", "name": "富矿脉",
+			"desc": "每次采矿 +70%，射程 -6%\n镐头也磨钝了：伤害 -25%",
+			"mods": {"mine_mul": 1.7, "dmg_mul": 0.75, "range_mul": 0.94},
+			"tint": Color(1.0, 0.86, 0.34),
+		},
+		{
+			"id": "miner_bounty", "name": "赏金猎手",
+			"desc": "击杀赏金 ×3，攻速 +35%\n自己点掉的每一个敌人都值钱",
+			"mods": {"bounty_mul": 3.0, "rate_mul": 1.35, "dmg_mul": 0.90},
+			"tint": Color(1.0, 0.72, 0.26),
+		},
+		{
+			"id": "miner_blast", "name": "爆破采矿",
+			"desc": "炸药开矿：溅射 +1.6、伤害 +60%\n但炸塌了矿脉：采矿 -30%",
+			"mods": {"splash_add": 1.6, "dmg_mul": 1.6, "mine_mul": 0.70},
+			"tint": Color(1.0, 0.55, 0.20),
+		},
+	],
 }
 
 const KIND_TINT := {
@@ -213,6 +244,7 @@ const KIND_TINT := {
 	Kind.TESLA: Color(0.95, 0.38, 1.0),
 	Kind.FLAME: Color(1.0, 0.55, 0.30),
 	Kind.POISON: Color(0.62, 0.95, 0.40),
+	Kind.MINER: Color(1.0, 0.86, 0.34),
 }
 
 ## 射程基线说明：布防台离路中心线 SLOT_GAP = 2 格（4.0 世界单位），路面半宽 1.6。
@@ -255,5 +287,14 @@ const DATA := {
 		"splash": 1.5, "slow": 0.0, "chain": 0, "dot": 11.0, "color": Color(0.62, 0.95, 0.40),
 		"bullet": 15.0,
 		"desc": "抛出毒瓶：落点砸伤并溅射，地上留下一滩毒液，站在里面的敌人持续中毒（无视护甲）"
+	},
+	# 矿工塔：经济塔 —— 挖矿 + 击杀赏金。输出刻意压到 6 dps（箭塔的 1/3），
+	# 它的价值是「用一座塔位换一条稳定收入」，让玩家更早攒出满级塔。
+	# mine = 每次采矿的金币，bounty = 自己击杀一只敌人的额外赏金（见 MINER_* 常量）。
+	Kind.MINER: {
+		"name": "矿工塔", "cost": 85, "dmg": 6.0, "rate": 1.0, "range": 6.2,
+		"splash": 0.0, "slow": 0.0, "chain": 0, "color": Color(1.0, 0.80, 0.28),
+		"bullet": 22.0, "mine": 3, "bounty": 2,
+		"desc": "开波后每 5 秒挖出一笔金币；自己击杀的敌人额外给赏金。输出很低，靠经济养别的塔"
 	},
 }

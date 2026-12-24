@@ -5,8 +5,6 @@ const POOL := [
 	{"id": "dmg",   "name": "锐化弹头", "desc": "所有塔伤害 +12%",        "unique": false},
 	{"id": "rate",  "name": "润滑齿轮", "desc": "所有塔攻速 +13%",        "unique": false},
 	{"id": "rng",   "name": "加长炮管", "desc": "所有塔射程 +15%",        "unique": false},
-	{"id": "gold",  "name": "战争税",   "desc": "每波结束额外 +30 金币",  "unique": false},
-	{"id": "life",  "name": "加固城墙", "desc": "生命 +3 并立刻回复 3",   "unique": false},
 	{"id": "slow",  "name": "极寒核心", "desc": "减速效果 +10%",          "unique": false},
 	{"id": "crit",  "name": "致命瞄准", "desc": "暴击率 +7%（暴击 2 倍）", "unique": false},
 	{"id": "splash", "name": "高爆装药", "desc": "溅射范围 +25%",         "unique": false},
@@ -14,8 +12,6 @@ const POOL := [
 	{"id": "cannon_mastery", "name": "重炮强化", "desc": "炮塔伤害 +30%", "unique": false},
 	{"id": "tesla_mastery", "name": "雷电增幅", "desc": "闪电塔伤害 +30%", "unique": false},
 	{"id": "fury", "name": "狂暴之血", "desc": "所有塔伤害 +24%，但攻速 -10%", "unique": false},
-	{"id": "greed", "name": "贪婪契约", "desc": "每波额外 +60 金币，但失去 2 生命", "unique": false},
-	{"id": "lvl",   "name": "军械升级", "desc": "随机一座塔等级 +1",      "unique": true},
 	{"id": "int",   "name": "复利存款", "desc": "每波结束获得当前金币 5%（单波上限 150）", "unique": true},
 	# ---- 元素反应强化
 	{"id": "melt", "name": "熔核共鸣", "desc": "融化反应伤害 +30%（喷火塔命中结霜目标时）", "unique": false},

@@ -133,6 +133,7 @@
 | 胜利结算「前往『…』」 | 守住第 10 波后出现，进入下一张地图（新图从零开始：金币与焰心重置，塔与卡牌不继承） |
 | P / F / F11 / Esc | 暂停 / 倍速 / 全屏 / 取消建造或暂停 |
 | 左上「操作提示」/ 右上「情报」的「收起」 | 折叠对应面板，留下一颗小按钮随时展开（小窗口下很好用） |
+| 开场页面「开始游戏」 | `scenes/Title.tscn` 独立启动页（Dead Cells 式左栏菜单「开始游戏 / 操作说明 / 退出游戏」+ 像素风大幅背景）：最底部 `◀ 背景名 ▶` 箭头切换三张关卡氛围背景（仅视觉，也可 ←/→ 或 A/D 键），**关卡不可选，开始游戏固定从第一关「裂谷」打起**；↑↓ / W S 切菜单、Enter 确认；无头测试 / `--soak` / `--skip-title` 自动跳过，`--show-title` 可强制显示 |
 | 底部「开始第 N 波」 | 开战；清完怪后先弹**波次结算**（击杀 / 漏怪），点「继续」再出三选一强化卡 |
 | 右上角「倍速」/「暂停」/「全屏」 | 2 倍速 / 暂停面板 / 全屏；右上按钮列是槽位式布局，窗口变小时自动换行 |
 
@@ -192,9 +193,8 @@
 merge_maze_td/
 ├── project.godot                 # autoload: GameState / Sound；渲染后端 gl_compatibility
 ├── scenes/
-│   ├── Main.tscn                 # 主场景（只有一个挂脚本的 Node3D 根节点）
-│   ├── _ModelPreview.tscn        # 临时预览场景：拆看单个 GLB（开发用）
-│   └── _TowerPreview.tscn        # 临时预览场景：看塔的三级造型（开发用）
+│   ├── Title.tscn                # 开始页面（run/main_scene，挂 TitleUI.gd）
+│   └── Main.tscn                 # 主场景（只有一个挂脚本的 Node3D 根节点）
 ├── scripts/
 │   ├── GameState.gd              # 【Autoload】金币/生命/波次/统计/21 项全局 buff/最高波存档
 │   ├── Sound.gd                  # 【Autoload】程序化音效：代码合成 10 种音效 + 12 路播放器池
@@ -209,7 +209,8 @@ merge_maze_td/
 │   ├── Cards.gd                  # Roguelike 卡池（26 张）与效果分发
 │   ├── Fx.gd                     # 轻量特效：闪光 / 冲击环 / 闪烁 / 伤害飘字 / 贴图爆炸 / 序列帧
 │   ├── MudPit.gd                 # 震地雷泥潭：地面序列帧 + 范围减速 + 1.5 秒干涸
-│   ├── GameUI.gd                 # 全部 UI（HUD / 商店 / 塔顶浮窗 / 图鉴 / 卡牌 / 变异 / 结算）
+│   ├── GameUI.gd                 # 游戏内 UI（HUD / 商店 / 塔顶浮窗 / 图鉴 / 卡牌 / 变异 / 结算）
+│   ├── TitleUI.gd                # 独立开始页面：开始 / 操作说明 / 退出 + 底部箭头切换像素风背景（固定从裂谷开局）
 │   └── Main.gd                   # 主控制器：场景搭建 + 相机 + 输入 + 建造 + 波次循环
 ├── data/
 │   ├── TowerData.gd              # 塔数值 / 解锁波次 / 21 条变异 / 全局系数
@@ -220,10 +221,8 @@ merge_maze_td/
 │   ├── enemies/                  # enemy_<kind>.glb 共 10 个（隐身怪仍是程序化半透明；霜崽 / 雪人王 / 霜松用程序化 3D 造型）
 │   ├── kenney/                   # Kenney Tower Defense Kit（CC0，GLB + 调色板贴图）
 │   └── tile*.glb / detail-*.glb  # 地面瓦片、水晶、岩石
-├── tools/                        # 程序化建模脚本（Python）：生成塔 / 敌人 GLB、预览场景，以及抠原画精灵
-│   └── art/                      # 原画素材（frostling_src.png = 霜崽原图，给 gen_frostling_sprite.py 用）
-├── tests/                        # 临时诊断脚本（炮塔节点检查等）
-├── textures/                     # 敌人 / 子弹 / 天空 / 爆炸 / 泥潭贴图槽位（见 textures/README.md）
+├── tools/                        # 程序化建模脚本（Python）：生成塔 / 敌人 / 火龙 GLB
+├── textures/                     # 特效 / 子弹 / 敌人贴图槽位（见 textures/README.md）
 ├── docs/
 │   └── CHANGELOG.md              # 开发记录：每次表现 / 数值改动的动机、落点与踩过的坑
 ├── smoke_test.gd / .tscn         # 无头冒烟测试入口
@@ -269,8 +268,7 @@ merge_maze_td/
 
 完整槽位清单、尺寸建议与素材来源见 **[`textures/README.md`](textures/README.md)**。
 丢完素材记得**切回 Godot 编辑器**（或命令行 `--import`）让它导入一次；
-重新生成塔 / 敌人模型则直接跑 `python tools/gen_tower_models.py` / `gen_enemy_models.py`；
-霜崽 / 雪人王的原画处理脚本（`gen_frostling_sprite.py` / `gen_snowking_sprite.py`）保留着，目前只用来生成设计参考图。
+重新生成塔 / 敌人模型则直接跑 `python tools/gen_tower_models.py` / `gen_enemy_models.py`。
 
 ### 想换 / 加素材去哪找
 

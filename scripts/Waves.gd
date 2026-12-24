@@ -9,6 +9,8 @@ const TOTAL := 10
 ## 每波血量成长 —— **线性**：第 N 波 = 1 + HP_SCALE_STEP × (N-1)。
 ## 第 1 波 ×1.0、第 5 波 ×4.0、第 10 波 ×7.75（无尽模式继续往上加）。
 ## 线性而不是指数：玩家的塔位与升级都是线性投入，指数血量会让中期直接崩盘。
+## 再乘一个地图级 hp_mul（opts 由 Main._wave_opts() 从 MapDefs 取）：遗物跨大关卡保留，
+## 后两关带着累积增益进场，用 1.15 / 1.30 的血量系数补一点难度；第一关不乘。
 const HP_SCALE_STEP := 0.75
 
 
@@ -28,8 +30,8 @@ const REWARD_LATE_STEP := -0.025
 const REWARD_PEAK_WAVE := 5
 
 
-static func hp_scale(wave: int) -> float:
-	return 1.0 + HP_SCALE_STEP * float(maxi(wave, 1) - 1)
+static func hp_scale(wave: int, opts: Dictionary = {}) -> float:
+	return (1.0 + HP_SCALE_STEP * float(maxi(wave, 1) - 1)) * float(opts.get("hp_mul", 1.0))
 
 
 ## 击杀奖励的波次系数（见上面的 REWARD_* 常量）
@@ -91,6 +93,11 @@ static func boss_name(wave: int, opts: Dictionary = {}) -> String:
 ##                 比碎冰者更少：每波最多 3 只，第 4 波起出现。
 ##   "frostling"   本图有霜崽（冰原小怪）→ 混入小杂兵，每波最多 8 只，第 2 波起出现。
 ##                 它**自己砸不开冰面**，要等碎冰者把湖凿开以后才走水下段。
+##   "hellfire"    本图是炎龙洞穴 → 第 2 波起混入熔岩恶魔，每波最多 2 只。
+##   "fireimp"     本图是炎龙洞穴 → 火苗小鬼从第 1 波就混编，每波最多 10 只（快、脆、量大）。
+##   "magmagolem"  本图是炎龙洞穴 → 岩石重甲的炎岩巨魔从第 3 波起出现，每波最多 3 只。
+##   "firebat"     本图是炎龙洞穴 → 会点火墙的飞行辅助「火翼蝠魔」从第 4 波起出现，
+##                 每波最多 2 只。它不沿路走，会直线飞向基地。
 ##   "big_boss"    第 10 波（以及无尽每 10 波）的压轴首领换成谁，默认 Enemy.Kind.BOSS。
 ##                 霜渊用 Enemy.Kind.SNOWKING（雪人王：丢雪球压塔攻速）。
 static func plan(wave: int, opts: Dictionary = {}) -> Array:
@@ -99,6 +106,10 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 	var icebreak := bool(opts.get("icebreaker", false))
 	var weaver := bool(opts.get("frostweaver", false))
 	var frostling := bool(opts.get("frostling", false))
+	var hellfire := bool(opts.get("hellfire", false))
+	var fireimp := bool(opts.get("fireimp", false))
+	var golem := bool(opts.get("magmagolem", false))
+	var firebat := bool(opts.get("firebat", false))
 	var boss_kind := big_boss_kind(opts)
 	var mini_kind := mini_boss_kind(opts)
 
@@ -114,6 +125,23 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 		# 体型小、跑得快，靠数量压人：上限 8 只，别把一波塞成「霜崽海」
 		for i in range(clampi(n - 1, 2, 8)):
 			list.append(Enemy.Kind.FROSTLING)
+	if hellfire and n >= 2:
+		# 熔岩恶魔是高护甲精英，数量不能多；第 2 波先来 1 只，第 3 波起最多 2 只
+		for i in range(clampi(n - 1, 1, 2)):
+			list.append(Enemy.Kind.HELLDEMON)
+	if fireimp:
+		# 火苗小鬼是本图的常规杂兵：第 1 波就混进来，按波次递增，上限 10 只
+		for i in range(clampi(n + 1, 3, 10)):
+			list.append(Enemy.Kind.FIREIMP)
+	if golem and n >= 3:
+		# 炎岩巨魔：护甲 25% 的慢速石墙，数量必须压住；第 3 波 1 只，第 5 波起最多 3 只
+		for i in range(clampi(n - 2, 1, 3)):
+			list.append(Enemy.Kind.MAGMAGOLEM)
+	if firebat and n >= 4:
+		# 火翼蝠魔：会封掉一侧塔火的飞行辅助，多只会变成「两边的塔都被封」，
+		# 所以每波最多 2 只（第 4 波 1 只，第 5 波起 2 只）
+		for i in range(clampi(n - 3, 1, 2)):
+			list.append(Enemy.Kind.FIREBAT)
 	if n >= 3:
 		for i in range(n * 2):
 			list.append(Enemy.Kind.RUNNER)
@@ -143,8 +171,10 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 			list.append(Enemy.Kind.TANK)
 		list.append(mini_kind)
 		# 会「入口驻守」的首领（霜渊的雪人王）**第一个登场**：它蹲在洞口滚雪球，
-		# 等这波出一半才动身；标记是写在 EnemyData 里的，别的图想这么玩也只需要打标记。
-		if bool(Enemy.DATA[boss_kind].get("entrance_wait", false)):
+		# 等这波出一半才动身；熔心之主（lava_boss）也排第一：开波就从熔岩湖现身并开始召唤。
+		# 标记都写在 EnemyData 里，别的图想这么玩也只需要打标记。
+		if bool(Enemy.DATA[boss_kind].get("entrance_wait", false)) \
+				or bool(Enemy.DATA[boss_kind].get("lava_boss", false)):
 			list.push_front(boss_kind)
 		else:
 			# 会放雾的大首领**不在开波时登场**：插到队列正中，这一波出一半它才从入口出发。
