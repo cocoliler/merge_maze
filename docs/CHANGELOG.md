@@ -5,6 +5,233 @@
 
 ---
 
+## 2026-12-25（十七）毒瓶塔 DPS 下调 10%
+
+**反馈**：「毒塔削10%的dps」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `data/TowerData.gd` `Kind.POISON` | `dmg` 9.0 → 8.1、`dot` 11.0 → 9.9 | 直伤与毒池同乘 0.9：Lv.1 直伤 6.3→5.67 DPS、毒池 11→9.9 DPS，总 DPS 精确 −10%；各等级 / 变异按乘算同步 −10%，造价 95 不变 |
+| `README.md` | 基线数值同步为「毒瓶塔 8.1（+毒池 9.9/s）」 | 文档与实际一致 |
+
+---
+
+## 2026-12-25（十六）闪电塔 / 毒瓶塔解锁波次后移
+
+**反馈**：「将闪电塔的解锁放在第7波，毒塔解锁放在第8波」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `data/TowerData.gd` `UNLOCK` | `Kind.TESLA` 5→7、`Kind.POISON` 6→8 | 闪电塔第 7 波起可建、毒瓶塔第 8 波起可建；其余塔（箭塔 / 炮塔 1、矿工 2、冰 3、喷火 4）不变 |
+| `README.md` | 解锁节奏说明同步为「闪电塔第 7 波、毒瓶塔第 8 波」 | 文档与实际一致 |
+
+**说明**：商店按钮的「未解锁 / 第 N 波 / tooltip」、建造拦截提示与波次结束的「新解锁」提示都实时读 `Tower.unlock_wave()` / `Tower.unlocked_at()`，没有写死波次，无需改 UI 或 Main。
+
+---
+
+## 2026-12-25（十五）首领介绍页每条技能下方加动态示意图
+
+**反馈**：「页面每个技能下面可以加个动态画面进行说明」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `scripts/BossSkillDemo.gd`（新增） | `Control` + `_process()` 累计 `_t` 并每帧 `queue_redraw()`；`_draw()` 按 `demo_id` 分派 14 套纯 2D 循环动画 + 通用兜底 | 不依赖场景 / 贴图 / 资源；UI 继承 `CanvasLayer` 的 `PROCESS_MODE_ALWAYS`，介绍页暂停时动画照常播放 |
+| `scripts/GameUI.gd` `_build_boss_intro()` | 卡片容器由 `VBoxContainer` 改为 `GridContainer(columns=2)`；面板高度 860→920（上下 ±460）；`_boss_intro_section()` 增参 `demo_id`，在说明文字下方挂 `BossSkillDemo` | 双列卡片适配 1600×900；每张卡片「编号 + 标题 + 说明 + 动态示意」 |
+| `scripts/GameUI.gd` `_boss_intro_data()` | 每条机制加 `"demo"` 键：裂谷 `fog/ambush/aura/enrage`，霜渊 `entrance/snowball/blizzard/roll`，炎龙 `lava_immune/lava_summon/lava_stun/lava_p2/lava_erupt/lava_finale`，兜底 `generic` | 文案与动画一一对应 |
+| `README.md` | 介绍页段补「每条技能下方有循环 2D 动态示意」及脚本树 | 文档同步 |
+
+**各动态示意内容**
+
+- 烬冠祭司：`fog` 三团白雾中怪只剩问号、出雾显形；`ambush` 进度条过半首领才从入口现身；`aura` 紫环脉冲、3 只小怪逐层变大变紫；`enrage` 血条跌半 → 红化 + 速度线 + 冒 3 只小兵。
+- 雪人王：`entrance` 前半段蹲守、过半才动身；`snowball` 抛物线雪球命中 → 塔冰蓝 + 攻速条变慢；`blizzard` 半血冰环 + 5 只霜崽弹出 + 雪球 CD 环变快；`roll` 先卷身边 3 只 → 沿路滚到 1/2 标记、沿途再吞 3 只 → 炸开全放出。
+- 熔心之主：`lava_immune` 两塔射击被护盾弹开；`lava_summon` 两条入口刷怪、击杀「+1」点亮 12 格能量；`lava_stun` 眩晕倒计时环 + 小怪冻结（暂停条）+ 左右塔跨屏集火；`lava_p2` 血条跌半 → 恢复无敌护盾 + 召唤物变大变橙 + 重甲出现；`lava_erupt` 红圈 1.5 秒倒计时 → 石臂抓岩浆团抛物线砸落 → 塔位清空可重建；`lava_finale` 沉入岩浆 → 心脏飞入水晶 → 净化光波清怪 → 恭喜通关。
+
+**验证**（临时探针加载真实 `Main.tscn`；临时截图探针窗口模式 1600×900 实拍后均已删除）
+
+- 三图第 10 波介绍页：4 / 4 / 6 张卡片各挂到对应 `demo_id`；暂停状态下等待 3 帧，所有示意图 `_t` 均递增（动画在暂停时照常推进）。
+- 布局实测：卡片 558×218~293，示意图 482×92；双列内容高 421（裂谷）/ 496（霜渊）完全在滚动区 651 内，炎龙 724 仅需轻微滚动。
+- 窗口实拍检查三图：标题 / 文案 / 示意图无重叠裁切；修正了「狂暴」顶栏文案与血条重叠、赐福光环越界、滚雪球 1/2 标签压怪点、半血二阶段触发过慢等问题。
+- `smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-25（十四）第 10 波开战前弹出「首领机制介绍页」
+
+**反馈**：「在每个第 10 波开始前需要弹出一个页面，用来介绍该图 boss 的技能机制」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `scripts/GameUI.gd` | 新增 `_build_boss_intro()` / `show_boss_intro()` / `hide_boss_intro()` / `boss_intro_visible()` + `_boss_intro_data()` / `_boss_intro_section()` | 全屏模态介绍页：首领名字 + 地图 / 波次 + 当前波实际属性行（生命 / 护甲 / 减速上限 / 击杀奖励）+ 逐条机制卡片（可滚动）；数值实时读 `EnemyData` 常量，三张图首领各有专属文案（烬冠祭司 / 雪人王 / 熔心之主），未知首领回退 `desc` |
+| `scripts/GameUI.gd` `show_boss_intro()` | 打开时暂停游戏并记住打开前暂停状态；`_close_boss_intro()` 还原 | 阅读期间战场冻结；与变异三选一同一套暂停还原模式 |
+| `scripts/GameUI.gd` `_popup_blocked()` | 把 `boss_intro_root.visible` 算作模态 | 打开时 `is_modal_open()` 为真，滚轮 / 点击不会漏到地图 |
+| `scripts/Main.gd` `start_wave(skip_boss_intro := false)` | 真正开波前判断 `Waves.is_big_boss_wave(GameState.wave + 1)`：是则调用 `ui.show_boss_intro(big_boss_kind(_wave_opts()), next_wave, _wave_opts())` 并直接 return | 每 10 波（第 10 波 / 无尽每 10 波）点开始只弹介绍页：不暂停解除、不置 `wave_active`、不改波次；确认按钮回调 `start_wave(true)` 才开波 |
+| `scripts/Main.gd` | `_unhandled_input`：ESC 先关介绍页（`ui.hide_boss_intro()`）；P 键与 `toggle_pause()` 在介绍页打开时忽略；`_tick_soak()` / `debug_jump_wave()` 调 `start_wave(true)` 跳过介绍页 | 防止 ESC / P 在弹窗背后解除暂停；性能压测与跳波测试不被拦截 |
+| `scripts/GameUI.gd` 介绍页底部 | 「返回整备 (ESC)」只关闭不开波；「开始战斗」关闭后 `main.call("start_wave", true)` | 玩家可先回去补塔 / 调整阵型，确认后才开战 |
+| `README.md` | 操作表「开始第 N 波」行 + 首领机制段补充介绍页说明 | 文档与实际流程一致 |
+
+- 非首领波（含第 5 波小首领）与测试直跳不弹介绍页；第 10 波常规出怪队列、迷雾、喷发波等逻辑不变。
+- 介绍页文案中的血量按 `EnemyData.hp × Waves.hp_scale(wave, opts)` 计算当前波实际值，奖励按 `Waves.reward_scale(wave)` 取整，与真正生成敌人一致。
+
+**验证**（临时探针 `tools/_tmp_boss_intro.*` 加载真实 `Main.tscn`，分别切 rift / frost / volcano，已删除）
+
+- 第 5 波（小首领）直开：不弹介绍页、不暂停、`wave_active=true`。
+- 第 10 波：点开始 → 介绍页显示并暂停、`GameState.wave` 仍为 9、`wave_active=false`、`is_modal_open()=true`；
+  标题 / 条目数正确：裂谷「烬冠祭司」4 条、霜渊「雪人王」4 条、炎龙「熔心之主」6 条；属性行无未格式化占位符。
+- 返回整备（ESC 同路径）：关闭页面、恢复不暂停、不开波。
+- 再次开始 → 确认「开始战斗」：页面关闭、恢复不暂停、`GameState.wave=10`、`wave_active=true`、队列含对应首领；
+  裂谷白雾 3 团；介绍页打开时调用 `toggle_pause()` 被拦截（仍保持暂停）。
+- `debug_jump_wave(10)` 直跳：跳过介绍页直接开战。
+- `smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-25（十三）所有首领召唤的怪击杀不掉金币
+
+**反馈**：「所有 boss 召唤的怪死亡不会有金币掉落」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `scripts/Enemy.gd` `_summon_guards()` | `_init_enemy(...)` 的 `reward_override` 由 `-1` 改为 **`0`** | 裂角斧手 / 烬冠祭司 / 霜松 / 雪人王半血召唤的援军 `reward = 0`，死亡只计击杀数、不加金币 |
+| `scripts/Enemy.gd` `spawn()` | 末尾增加可选参数 `reward_override: int = -1` 并转交 `_init_enemy()` | 允许调用方指定奖励，默认行为不变（普通波次怪、精英 `giant ×1.5` 仍按原奖励结算） |
+| `scripts/Main.gd` `spawn_lava_minion()` | `e.spawn(..., speed_mul, 0)` | 熔心之主（含二阶段）的召唤物同样 `reward = 0` |
+| `README.md` 援军来源 | 注明所有首领召唤物 `reward = 0`、不给击杀金币 | — |
+
+- 分裂怪死亡分裂出的小兵本来就传 `reward_override = 0`，不受影响；精英词条 `giant` 的 ×1.5 乘在 0 上仍为 0。
+- 击杀数 `total_kills` 与熔心之主的水晶能量累积（`notify_minion_killed`）逻辑保持不变，只是不再掉金币。
+
+**验证**（临时探针加载真实 `Main.tscn`、frost 第 10 波；已删除）
+
+- 雪人王半血：实际新增 5 只霜崽，`reward = [0, 0, 0, 0, 0]`；其中一只被击杀后 **金币增量 = 0**。
+- 霜松半血：实际新增 7 只霜崽，`reward` 全为 0。
+- 熔心之主 `spawn_lava_minion(GRUNT)`：生成 1 只，`reward = 0`。
+- 普通波次怪（`debug_spawn_at(GRUNT)`）`reward = 7`（第 10 波正常奖励），未受影响。
+- `smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-25（十二）雪人王滚雪球：距离改为全路线 1/2，滚动途中沿途卷入路径上所有怪物
+
+**反馈**：「变更：雪人王 · 滚雪球距离全地图的 2 分之一路点，雪球路径上的所有怪物都可以被卷入雪球中」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `data/EnemyData.gd` | `ROLL_PATH_RATIO` 1/3 → **0.5** | 向前滚的路点数 ≈ 整条路线路点数的 1/2；终点仍卡在 `size - 2`（不会滚到基地前最后一格） |
+| `data/EnemyData.gd` | 新增 `ROLL_PICKUP_RADIUS := 2.6` | 滚动途中沿途吸附半径（路径中心线附近约 1.3 格内的所有怪物都卷入） |
+| `scripts/Enemy.gd` | 新增 `_pickup_on_path()`，在 `_roll_move()` 每帧移动后调用 | 滚动途中把路径上碰到的**所有怪物**一并卷入：不限种类（首领 / 飞行 / 碎冰者 / 隐身 / 水面下的都收）、不限数量；只排除自己、已死亡、已被卷和 hp≤0 的 |
+| `data/EnemyData.gd` 描述 / `scripts/MapDefs.gd` hint / `README.md` | 同步「滚约 1/2 路线、沿途卷入路径上所有怪物」与新增常量 | 图鉴、关卡提示与文档一致 |
+
+- 聚球阶段（雪人王身边最多 3 只普通小怪、1.2 秒）规则保持不变；沿途吸附是滚动阶段新增的第二段规则。
+- 沿途吸附不再受 `ROLL_MAX_GUESTS` 限制，球体体积随卷入数量继续变大。
+
+**验证**（临时探针加载真实 `Main.tscn`、frost 第 10 波；探针已删除）
+
+- 常量：`ROLL_PATH_RATIO=0.5 / ROLL_PICKUP_RADIUS=2.6 / ROLL_MAX_GUESTS=3`。
+- 滚雪球：主路线 `path_world.size()=35`，实算 18 步（`round(17.5)`）→ `_roll_wp` 19 个路点，进入滚动。
+- 沿途吸附：在路径上放置 4 只不同类型怪（小兵 / 霜松（首领）/ 霜崽 / 护盾怪）并冻结移动，
+  雪球滚过时 **4/4 全部被卷入**（同一帧/多帧累计客数达到 4 > 聚球上限 3），滚完正常释放、
+  `_roll_state` 回到 0。首领与霜崽都被收进，验证了「所有怪物、不限数量」。
+- `smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-25（十一）霜渊首领加强：雪球减速 −60%、雪人王召唤 5 霜崽、滚雪球滚 1/3 路线、霜松召唤 7 霜崽
+
+**反馈**：「雪人王：雪球命中后塔攻速 −60%，召唤 5 只霜崽，滚雪球向前滚大约整张地图的三分之一路点
+（不会滚到终点前最后一格）。霜松：召唤 7 只霜崽」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `data/EnemyData.gd` | `SNOWBALL_SLOW` 0.35 → **0.60** | 雪球命中后塔攻速 ×0.40（−60%），仍持续 5 秒、不叠乘（取最强并刷新时间） |
+| `data/EnemyData.gd` | `SNOWBALL_SUMMON` 2 → **5** | 雪人王半血「暴雪」召唤 5 只霜崽（仍走剩余路径，血量按当前波成长 ×0.6） |
+| `data/EnemyData.gd` | `ROLL_POINTS := 5` → **`ROLL_PATH_RATIO := 1.0 / 3.0`** | 滚雪球距离改为按整条路线路点数取约 1/3，不再写死 5 个路点 |
+| `data/EnemyData.gd` | `PINE_SUMMON` 2 → **7** | 霜松半血「扎根」召唤 7 只霜崽 |
+| `scripts/Enemy.gd` `_begin_roll()` | `steps = max(round(path_world.size() × ROLL_PATH_RATIO), 1)`，落点仍 `mini(from + steps, size - 2)` | 雪人王剩余路点向前滚约 1/3；终点仍卡在倒数第二个路点，不会把怪送到基地门口 |
+| `data/EnemyData.gd` / `scripts/MapDefs.gd` hint / `README.md` | 描述同步新数值与滚动比例 | 图鉴与关卡提示一致 |
+
+**验证**（临时探针加载真实 `Main.tscn`、地图 frost、第 10 波；探针已删除）
+
+- 常量：`SNOWBALL_SLOW=0.60 / SNOWBALL_SUMMON=5 / PINE_SUMMON=7 / ROLL_PATH_RATIO=0.3333`；
+  雪人王半血实际新增 **5** 只霜崽，霜松半血实际新增 **7** 只霜崽。
+- 滚雪球：霜渊主路线 `lanes[0]` 34 格、`path_world.size()=35`，`round(35/3)=12` 步 →
+  `_roll_wp` 13 个路点（含起点），`_roll_state=2` 进入滚动；落点仍被 `size - 2` 夹住，不会滚到路线终点（基地）。
+- `smoke_test.tscn` → `PASS`。
+
+---
+
+## 2026-12-25（十）白雾团数 4 → 3
+
+**反馈**：「白雾改成 3 个」。
+
+- `data/EnemyData.gd`：`FOG_BANK_COUNT` 4 → **3**；半径仍 6.6（约 3.3 格）、铺设区间仍 30%~72%；
+  每路线仍采 4 个候选点，按路线平摊上限（两条路线 2+1，不会全挤在一侧）。
+- `README.md` 与 `scripts/Main.gd` 注释同步为 3 团 / 两路 2+1。
+- 验证：临时探针 40 次布局全部稳定铺出 3 团，分布为两路 1+2（22 次）/ 2+1（18 次），
+  覆盖路线格 22~26 / 66（4 团、半径 6.6 时为 30~33）；`smoke_test.tscn` → PASS。探针已删除。
+
+---
+
+## 2026-12-25（九）白雾范围再放大三分之一：半径 5.0 → 6.6
+
+**反馈**：「再次变大 3 分之 1」。
+
+- `data/EnemyData.gd`：`FOG_RADIUS` 5.0 → **6.6**（约 2.5 → 3.3 格，5.0 × 4/3 ≈ 6.67，取 6.6；
+  团数仍 4、铺设比例仍 30%~72%）。`FogBank.gd` 直接读该常量，表现与判定一起变。
+- `README.md` 白雾描述同步为每团约 3.3 格。
+- 验证：临时探针 40 次布局全部稳定铺出 4 团（`radius=6.6`），覆盖路线格 30~33 / 66
+  （上一版 20~22）；`smoke_test.tscn` → PASS。探针已删除。
+
+---
+
+## 2026-12-25（八）白雾范围再放大：半径 4.2 → 5.0
+
+**反馈**：「白雾范围再变大一点」。
+
+- `data/EnemyData.gd`：`FOG_RADIUS` 4.2 → **5.0**（约 2.1 → 2.5 格，覆盖面再 +42%）；团数仍 4、
+  铺设比例仍 30%~72%。`FogBank.gd` 直接读该常量，表现与判定一起变。
+- `README.md` 白雾描述同步为每团约 2.5 格。
+- 验证：临时探针 40 次布局全部稳定铺出 4 团（`radius=5.0`），覆盖路线格 20~22 / 66（上一版 18~20）；
+  `smoke_test.tscn` → PASS。探针已删除。
+
+---
+
+## 2026-12-25（七）裂谷大首领白雾加强：2 → 4 团、每团半径 3.4 → 4.2
+
+**反馈**：「加强一下白雾被动，存在四团白雾，同时白雾范围扩大一点」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `data/EnemyData.gd` | `FOG_BANK_COUNT` 2 → **4**；`FOG_RADIUS` 3.4 → **4.2**（约 1.7 → 2.1 格） | 白雾从两团变四团，每团覆盖面更大 |
+| `data/EnemyData.gd` | `FOG_RATIO_MIN` 0.38 → **0.30**（`MAX` 仍 0.72）；新增 `FOG_SAMPLES_PER_ROUTE := 4` | 中段区间拉宽才放得下四团，仍不贴入口也不贴家；每条路线在区间内等分取 4 个候选点 |
+| `scripts/Main.gd` `_spawn_fog()` | 候选点按路线等分采样后随机打乱，贪心挑出 4 个间距 ≥ `FOG_RADIUS × 1.7` 的点；按路线平摊上限（两路图 = 每路 2 团） | 保证 4 团不会全挤在同一侧或叠成一团 |
+| `scripts/FogBank.gd` | 半径改为直接读 `EnemyData.FOG_RADIUS`（原来自带一份 `const RADIUS := 3.4`） | 修掉「判定半径改了、画面还是旧值」的隐患，半径只留一个来源 |
+| `README.md` | 白雾描述同步为 4 团 / 每团约 2.1 格（两路各 2 团） | — |
+
+**验证**（临时探针加载 `Main.tscn`、裂谷第 10 波连续生成 20 次雾布局后已删除）
+
+- 20/20 次都铺出 4 团；每团 `radius=4.2` 且在 `fog` 组内，实际覆盖路线格 18~20 / 66（两路合计）。
+- 临时探针里还发现拉取远端新提交后本地 `.godot/global_script_class_cache.cfg` 没收录
+  `LavaBossHeart`，`Main.gd` 会报未声明；用 `--headless --editor --quit` 刷新类缓存后恢复正常
+  （`.godot` 不入库，编辑器打开项目会自动重建）。
+- `smoke_test.tscn` → PASS；`--headless --quit` 启动无报错。
+
+---
+
 ## 2026-12-25（六）熔心之主「先手抓岸 → 再出身体」两段登场，终章击杀后直出恭喜通关
 
 **反馈**：「boss出场是先手先出来抓住陆地，然后出来，并且打完boss不应该有遗物选择，而是直接恭喜通关」。

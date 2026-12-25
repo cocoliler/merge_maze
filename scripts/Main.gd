@@ -776,7 +776,7 @@ func _tick_soak(dt: float) -> void:
 	if not wave_active:
 		_soak_gap -= dt
 		if _soak_gap <= 0.0:
-			start_wave()
+			start_wave(true)      # 性能压测不弹首领介绍页
 			_soak_gap = 1.5
 
 
@@ -963,7 +963,7 @@ func _toggle_fullscreen() -> void:
 
 ## 切换暂停
 func toggle_pause() -> void:
-	if game_over:
+	if game_over or (ui != null and ui.boss_intro_visible()):
 		return
 	var p := not get_tree().paused
 	get_tree().paused = p
@@ -1022,6 +1022,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_ESCAPE:
 			if ui != null and ui.mutation_visible():
 				ui.hide_mutations()
+			elif ui != null and ui.boss_intro_visible():
+				ui.hide_boss_intro()
 			elif ui != null and ui.codex_visible():
 				ui.hide_codex()
 			elif ui != null and ui.map_switch_visible():
@@ -1052,8 +1054,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_U:
 			upgrade_selected()
 		elif event.keycode == KEY_P:
-			# 变异三选一自己会暂停游戏，此时再按 P 会在弹窗背后把战场放开，直接忽略
-			if ui == null or not ui.mutation_visible():
+			# 变异三选一 / 首领介绍页自己会暂停游戏，此时再按 P 会在弹窗背后把战场放开，直接忽略
+			if ui == null or (not ui.mutation_visible() and not ui.boss_intro_visible()):
 				toggle_pause()
 		elif event.keycode == KEY_F:
 			toggle_speed()
@@ -1402,9 +1404,10 @@ func spawn_lava_minion(kind: int, hp_mul: float = 1.0, speed_mul: float = 1.0) -
 	var start_pos: Vector3 = grid.spawn_world_for(c)
 	var e := Enemy.new()
 	enemies_root.add_child(e)
+	# 熔心之主的召唤物不给击杀金币（reward_override = 0）
 	e.spawn(kind, start_pos, grid.cells_to_world(cells),
 		Waves.hp_scale(GameState.wave, _wave_opts()) * hp_mul, GameState.wave,
-		Vector2i(-1, -1), 0.0, 0.0, speed_mul)
+		Vector2i(-1, -1), 0.0, 0.0, speed_mul, 0)
 	Fx.ring(enemies_root, start_pos, Color(1.0, 0.45, 0.15), 1.8, 0.38)
 	Fx.flash(enemies_root, start_pos + Vector3(0.0, 0.5, 0.0), Color(1.0, 0.48, 0.16), 1.0, 0.30)
 	return true
@@ -1462,8 +1465,16 @@ func set_build_kind(k: int) -> void:
 
 # ---------------------------------------------------------------- 波次
 
-func start_wave() -> void:
+func start_wave(skip_boss_intro: bool = false) -> void:
 	if wave_active or game_over:
+		return
+	# 每 10 波（第 10 波 / 无尽每 10 波）：开战前先弹本图压轴首领的机制介绍页，
+	# 玩家点「开始战斗」后才带 skip_boss_intro = true 真正开波（返回整备则不开波）。
+	var next_wave := GameState.wave + 1
+	if not skip_boss_intro and Waves.is_big_boss_wave(next_wave) \
+			and ui != null and ui.has_method("show_boss_intro"):
+		var intro_opts := _wave_opts()
+		ui.show_boss_intro(Waves.big_boss_kind(intro_opts), next_wave, intro_opts)
 		return
 	# 先标记「战斗中」再改波次：set_wave 会触发 UI 刷新，
 	# 这样商店按「当前波」而不是「下一波」判断解锁，避免按钮提前亮起。
@@ -1850,22 +1861,38 @@ func _spawn_fog() -> void:
 	if Waves.big_boss_kind(_wave_opts()) != Enemy.Kind.BOSS:
 		return
 
-	# 候选点：每条路线在比例 FOG_RATIO_MIN / MAX 处各取一格。
+	# 候选点：每条路线在 FOG_RATIO_MIN ~ MAX 之间等分取 FOG_SAMPLES_PER_ROUTE 个点。
 	# 太靠入口 = 白送一段无敌路；太靠家 = 玩家来不及反应，所以两头都夹住。
-	var cands: Array[Vector3] = []
+	var cands: Array = []
+	var route_count := 0
 	for c in grid.reachable_spawns():
 		var cells := grid.path_home_cells_from(c)
 		if cells.size() < 6:
 			continue
-		for r in [float(EnemyData.FOG_RATIO_MIN), float(EnemyData.FOG_RATIO_MAX)]:
+		var route_idx := route_count
+		route_count += 1
+		var samples := int(EnemyData.FOG_SAMPLES_PER_ROUTE)
+		for i in range(samples):
+			var t := float(i) / float(maxi(samples - 1, 1))
+			var r := lerpf(float(EnemyData.FOG_RATIO_MIN), float(EnemyData.FOG_RATIO_MAX), t)
 			var idx := clampi(int(round(float(cells.size() - 1) * r)), 1, cells.size() - 2)
-			cands.append(grid.cell_to_world(cells[idx]))
+			cands.append({"pos": grid.cell_to_world(cells[idx]), "route": route_idx})
 	cands.shuffle()
 
-	# 两条雾必须隔开：叠在一起只会变成一大团，起不到「分两段拦路」的作用
-	var picked: Array[Vector3] = []
+	# 雾团之间必须隔开：叠在一起只会变成一大团，起不到「分多段拦路」的作用。
+	# 同时按路线平摊上限：3 团在两路图上最多 2+1，不会全挤在同一侧。
+	var want := int(EnemyData.FOG_BANK_COUNT)
+	var per_route := int(ceil(float(want) / float(maxi(route_count, 1))))
 	var min_gap := float(EnemyData.FOG_RADIUS) * 1.7
-	for p in cands:
+	var picked: Array[Vector3] = []
+	var picked_per_route := {}
+	for cand in cands:
+		if picked.size() >= want:
+			break
+		var ri := int(cand["route"])
+		if int(picked_per_route.get(ri, 0)) >= per_route:
+			continue
+		var p: Vector3 = cand["pos"]
 		var ok := true
 		for q in picked:
 			if Vector2(p.x - q.x, p.z - q.z).length() < min_gap:
@@ -1874,8 +1901,7 @@ func _spawn_fog() -> void:
 		if not ok:
 			continue
 		picked.append(p)
-		if picked.size() >= int(EnemyData.FOG_BANK_COUNT):
-			break
+		picked_per_route[ri] = int(picked_per_route.get(ri, 0)) + 1
 
 	for p in picked:
 		var bank := FogBank.new()
@@ -2227,7 +2253,7 @@ func go_to_next_map() -> void:
 ## 测试用：跳到指定波次并立即开战（直接测某一波的首领 / 阵容）
 func debug_jump_wave(target: int) -> void:
 	_debug_prepare(target)
-	start_wave()
+	start_wave(true)      # 测试直接开战，不弹首领介绍页
 
 
 ## 测试用：只把波次指针挪到目标波（下一波就是该波），不立刻开战

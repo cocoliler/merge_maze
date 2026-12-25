@@ -14,7 +14,8 @@ class_name FogBank
 ## 高度：必须高于路面顶（0.8 + 0.06）和拱桥顶（0.8 + 0.08 + 0.06 ≈ 0.94），
 ## 否则雾会被路吃掉一半，只在格子缝里露几道边。
 
-const RADIUS := 3.4
+## 半径统一读 EnemyData.FOG_RADIUS，避免表现和判定各写一份数
+var radius: float = EnemyData.FOG_RADIUS
 ## 相对 GameGrid.SURFACE_Y(0.8) 的抬升 → 世界 y ≈ 1.04
 const GROUND_Y := 0.24
 const TEX_SLOT := "fx_frost_fog"
@@ -35,8 +36,6 @@ const LAYERS := [
 	{"uv": 2.3, "alpha": 0.66, "spin": -0.10, "size": 0.88, "off": Vector2(0.55, 0.12), "tex": true},
 	{"uv": 3.1, "alpha": 0.44, "spin": 0.16, "size": 0.66, "off": Vector2(0.77, 0.66), "tex": true},
 ]
-
-var radius: float = RADIUS
 
 var _layers: Array[MeshInstance3D] = []
 var _mats: Array[StandardMaterial3D] = []

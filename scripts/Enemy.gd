@@ -230,8 +230,9 @@ var _body_breakout: bool = false        # 熔心之主登场：躯干已开始�
 ## 这里统一 +1 换成 path_world 下标（[0] 是出生点）。
 ## emerge > 0：从熔岩湖里破浆而出（火翼蝠魔专用），这段时间沉在湖面下、不可锁定。
 func spawn(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scale: float, wave: int,
-		swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0, emerge: float = 0.0, speed_mul: float = 1.0) -> void:
-	_init_enemy(k, start_pos, world_path, hp_scale, wave, -1, swim, hold, emerge, speed_mul)
+		swim: Vector2i = Vector2i(-1, -1), hold: float = 0.0, emerge: float = 0.0,
+		speed_mul: float = 1.0, reward_override: int = -1) -> void:
+	_init_enemy(k, start_pos, world_path, hp_scale, wave, reward_override, swim, hold, emerge, speed_mul)
 
 
 func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scale: float, wave: int,
@@ -980,8 +981,9 @@ func _throw_snowball() -> void:
 		float(EnemyData.SNOWBALL_SLOW), float(EnemyData.SNOWBALL_TIME))
 
 
-## 雪人王「滚雪球」：每 ROLL_INTERVAL 秒把 ROLL_RADIUS 内至多 3 只杂兵卷进球里，
-## 向前滚 ROLL_POINTS 个路点后炸开。被卷的怪全程**无敌、不可锁定、不移动**，
+## 雪人王「滚雪球」：每 ROLL_INTERVAL 秒先在身边聚球（最多 3 只普通小怪），
+## 再向前滚约整条路线 1/2 的路点（ROLL_PATH_RATIO）后炸开；滚动途中把路径上碰到的
+## **所有怪物**一并卷入（不限种类 / 数量）。被卷的怪全程**无敌、不可锁定、不移动**，
 ## 滚完从球里散出来 —— 等于被雪人王白送了一段路。
 ## 为什么是「送兵」而不是伤害：它已经有「砸塔降攻速」的压制，
 ## 再来一条纯伤害技能只是数值；滚雪球改变的是**漏怪压力** ——
@@ -1084,7 +1086,7 @@ func _apply_roll_size() -> void:
 		_roll_mesh.scale = Vector3.ONE * _roll_radius
 
 
-## 球够大了：落到地面，沿雪人王剩下的路点向前滚 ROLL_POINTS 个。
+## 球够大了：落到地面，沿雪人王剩下的路点向前滚约整条路线的 1/2（至少 1 个路点）。
 ## 终点卡在倒数第二个路点：直接把怪送到基地等于「免费漏怪」，惩罚太重。
 func _begin_roll() -> void:
 	if path_world.size() < 2 or path_idx >= path_world.size() - 2:
@@ -1106,7 +1108,8 @@ func _begin_roll() -> void:
 			if d < best:
 				best = d
 				from = j
-	var last := mini(from + int(EnemyData.ROLL_POINTS), path_world.size() - 2)
+	var steps := maxi(int(round(float(path_world.size()) * float(EnemyData.ROLL_PATH_RATIO))), 1)
+	var last := mini(from + steps, path_world.size() - 2)
 	for j in range(from, last + 1):
 		_roll_wp.append(path_world[j])
 	if _roll_wp.is_empty() or _roll_ball == null or not is_instance_valid(_roll_ball):
@@ -1132,15 +1135,41 @@ func _roll_move(delta: float) -> void:
 	var step := float(EnemyData.ROLL_SPEED) * delta
 	if dir.length() <= step:
 		_roll_ball.global_position = dest
+		_pickup_on_path()
 		_roll_idx += 1
 		if _roll_idx >= _roll_wp.size():
 			_release_roll()
 			return
 	else:
 		_roll_ball.global_position += dir.normalized() * step
+		_pickup_on_path()
 	# 滚动的视觉：球体绕自身 X 轴转，转速跟着线速度
 	if _roll_mesh != null and is_instance_valid(_roll_mesh):
 		_roll_mesh.rotation.x -= step / maxf(_roll_radius, 0.1)
+
+
+## 滚动途中把路径上碰到的所有怪物一并卷进球里：不限种类（首领 / 飞行 / 碎冰者 / 隐身 /
+## 水面下的都收）、不限数量 —— 和聚球阶段「附近最多 3 只普通小怪」是两套规则。
+func _pickup_on_path() -> void:
+	if _roll_ball == null or not is_instance_valid(_roll_ball):
+		return
+	var bp := _roll_ball.global_position
+	var r := float(EnemyData.ROLL_PICKUP_RADIUS)
+	var added := false
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e == null or not is_instance_valid(e) or e == self:
+			continue
+		if e._rolled or e._dying or e.hp <= 0.0:
+			continue
+		var dx: float = e.global_position.x - bp.x
+		var dz: float = e.global_position.z - bp.z
+		if dx * dx + dz * dz > r * r:
+			continue
+		e.become_rolled()
+		_roll_guests.append(e)
+		added = true
+	if added:
+		_apply_roll_size()
 
 
 func _build_roll_ball() -> void:
@@ -1300,7 +1329,7 @@ func _on_half_hp() -> void:
 		Sound.play("wave")
 		_summon_guards(int(EnemyData.BOSS_SUMMON))
 	elif kind == Kind.SNOWKING:
-		# 雪人王半血「暴雪」：雪球冷却缩短到 60%，并叫 2 只霜崽上来帮忙
+		# 雪人王半血「暴雪」：雪球冷却缩短到 60%，并召唤一批霜崽上来帮忙
 		_enraged = true
 		_update_tint()
 		Fx.flash(parent, global_position + Vector3(0.0, 1.8, 0.0), Color(0.72, 0.92, 1.0), 2.4, 0.5)
@@ -1309,7 +1338,7 @@ func _on_half_hp() -> void:
 		Sound.play("wave")
 		_summon_guards(int(EnemyData.SNOWBALL_SUMMON), Kind.FROSTLING)
 	elif kind == Kind.PINELORD:
-		# 霜松「扎根」：抖落一圈雪 + 叫 2 只霜崽，而不是通用小兵 —— 冰原主题要统一
+		# 霜松「扎根」：抖落一圈雪 + 召唤一批霜崽，而不是通用小兵 —— 冰原主题要统一
 		Fx.flash(parent, global_position + Vector3(0.0, 1.6, 0.0), Color(0.55, 0.92, 0.70), 2.0, 0.45)
 		Fx.ring(parent, global_position, Color(0.42, 0.82, 0.55), 3.4, 0.6)
 		Fx.damage_number(parent, global_position + Vector3(0.0, 2.6, 0.0), "扎根", Color(0.62, 0.94, 0.74), false)
@@ -1345,6 +1374,7 @@ func _on_half_hp() -> void:
 
 ## 召唤援军：复用「剩余路径」逻辑（和分裂怪同一套），保证召唤物顺着原路线走
 ## spawn_kind 默认是小兵；雪人王叫的是霜崽（冰原杂兵，才会跟得上冰面）
+## 首领召唤出来的怪不给击杀金币（reward_override = 0），避免靠召援刷金币。
 func _summon_guards(count: int, spawn_kind: int = Kind.GRUNT) -> void:
 	var parent_node := get_parent()
 	if parent_node == null or count <= 0:
@@ -1359,7 +1389,7 @@ func _summon_guards(count: int, spawn_kind: int = Kind.GRUNT) -> void:
 		parent_node.add_child(e)
 		var ang := TAU * float(i) / float(count)
 		var off := Vector3(cos(ang) * 1.1, 0.0, sin(ang) * 1.1)
-		e._init_enemy(spawn_kind, global_position + off, remaining, hp_scale_v * float(EnemyData.SUMMON_HP_COEF), wave_no, -1)
+		e._init_enemy(spawn_kind, global_position + off, remaining, hp_scale_v * float(EnemyData.SUMMON_HP_COEF), wave_no, 0)
 	Fx.ring(parent_node, global_position, Color(1.0, 0.55, 0.75), 2.2, 0.45)
 
 

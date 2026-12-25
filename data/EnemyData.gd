@@ -22,16 +22,18 @@ const SUMMON_HP_COEF := 0.6
 const MINI_BOSS_SUMMON := 2
 const BOSS_SUMMON := 3
 ## 霜松「扎根」召唤的霜崽数量（冰原主题：叫来的不是小兵，是跟着它混的霜崽）
-const PINE_SUMMON := 2
+const PINE_SUMMON := 7
 
 ## 大首领「烬冠祭司」· 迷雾（开波即生效，整波存在，收波消失）：
 ## 在道路中段铺 FOG_BANK_COUNT 团雾，站在雾里的敌人**不可锁定、免疫伤害、看不见身影**。
-## 雾的覆盖半径 FOG_RADIUS ≈ 1.7 格；位置按路线比例取，太靠入口等于白送一段无敌路，
+## 雾的覆盖半径 FOG_RADIUS ≈ 3.3 格；位置按路线比例取，太靠入口等于白送一段无敌路，
 ## 太靠家又来不及绕 —— 所以夹在 FOG_RATIO_MIN ~ FOG_RATIO_MAX 之间。
-const FOG_BANK_COUNT := 2
-const FOG_RADIUS := 3.4
-const FOG_RATIO_MIN := 0.38
+## 每条路线在该区间等分取 FOG_SAMPLES_PER_ROUTE 个候选点，再按路线平摊（两路图 2+1 团，不会全挤在一侧）。
+const FOG_BANK_COUNT := 3
+const FOG_RADIUS := 6.6
+const FOG_RATIO_MIN := 0.30
 const FOG_RATIO_MAX := 0.72
+const FOG_SAMPLES_PER_ROUTE := 4
 
 ## 大首领 · 虚空赐福：每 BOSS_AURA_INTERVAL 秒，给半径内的友军叠一层强化，
 ## 最多 BOSS_AURA_STACKS 层。每层：体型 +EMPOWER_SIZE、生命上限 +EMPOWER_HP（并把这份血补上）、
@@ -52,23 +54,24 @@ const BOSS_ENRAGE_ARMOR := 0.10
 ## 半血后间隔 ×SNOWBALL_ENRAGE_COEF —— 雪人王不会狂暴冲锋，它改用「更密的雪球」施压。
 const SNOWBALL_INTERVAL := 6.0
 const SNOWBALL_RANGE := 8.5
-const SNOWBALL_SLOW := 0.35
+const SNOWBALL_SLOW := 0.60
 const SNOWBALL_TIME := 5.0
 const SNOWBALL_ENRAGE_COEF := 0.6
 const SNOWBALL_SPEED := 9.0
 const SNOWBALL_ARC := 1.3
-const SNOWBALL_SUMMON := 2
+const SNOWBALL_SUMMON := 5
 
-## 雪人王「滚雪球」：把附近的小杂兵卷进球里，滚到一定体量后向前滚一段再炸开。
+## 雪人王「滚雪球」：先在身边聚球（附近最多 3 只普通小怪），随后沿路向前滚一段并炸开。
+## 滚动途中会把路径上碰到的**所有怪物**一并卷入（不限种类 / 数量）——
 ## 被卷的怪全程**无敌 / 不可锁定 / 不移动**，滚完从球里散出来 —— 等于被雪人王白送了一段路。
-## 只卷普通小怪：首领、飞行怪、碎冰者都不卷（碎冰者游泳状态被卷会打断水陆切换）。
 const ROLL_FIRST_DELAY := 7.0     # 首次技能延迟（登场先走一小段）
 const ROLL_INTERVAL := 16.0        # 冷却（半血后 ×ROLL_ENRAGE_COEF）
-const ROLL_RADIUS := 8.0           # 吸附半径（约 4 格，比之前大一圈才好一次卷满）
-const ROLL_MAX_GUESTS := 3         # 最多卷几只
+const ROLL_RADIUS := 8.0           # 聚球吸附半径（约 4 格）
+const ROLL_MAX_GUESTS := 3         # 聚球阶段最多卷几只（滚动途中沿途吸收不设上限）
 const ROLL_GATHER_TIME := 1.2      # 聚球最长时长
 const ROLL_ABSORB_TICK := 0.25     # 每隔多久吸一只
-const ROLL_POINTS := 5             # 向前滚几个路点后炸开
+const ROLL_PATH_RATIO := 0.5       # 向前滚的路点数 ≈ 整条路线路点数的 1/2（终点仍卡在倒数第二个路点）
+const ROLL_PICKUP_RADIUS := 2.6    # 滚动途中沿途吸附半径（路径中心线附近约 1.3 格内的所有怪物都卷入）
 const ROLL_MAX_PATH_RATIO := 0.5   # 路程过半后技能封存：后半程再送怪等于直接送到基地门口
 const ROLL_SPEED := 7.0            # 滚动速度（世界单位 / 秒）
 const ROLL_BASE_RADIUS := 0.50     # 空球半径
@@ -165,11 +168,11 @@ const DATA := {
 	# 不是原画精灵：造型刻意改造过（冰晶王冠 / 六棱冰甲 / 胸口冰核 / 单手蓄力雪球），别再把原画贴上去。
 	# 和「大首领」的区别：它不砸塔、不脉冲熄火，而是**往炮塔丢雪球压攻速** ——
 	# 塔不会被拆，但被砸中的那几秒输出会明显变慢，逼玩家把塔散开摆、别全挤在湖岸。
-	Kind.SNOWKING: {"name": "雪人王", "hp": 1700.0, "speed": 0.95, "reward": 240, "color": Color(0.90, 0.94, 1.0), "size": 2.90, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.4, "snowball": true, "entrance_wait": true, "desc": "霜渊的压轴首领：血量高、护甲减免 15%。它一开波就堵在入口，把这波刚出门的杂兵卷成雪球往前送，等这一波出到一半才动身往里走（不会一直蹲到最后）。技能①雪球：每 6 秒朝射程内的一座塔扔雪球，命中后那座塔攻速 −35%、持续 5 秒（塔不会被摧毁）；技能②暴雪：半血后雪球间隔缩短到 60%，并召唤 2 只霜崽；技能③滚雪球：每 16 秒把半径约 4 格内至多 3 只杂兵卷成雪球，向前滚 5 格后炸开 —— 被卷的怪全程无敌，等于被它白送一段路（它自己走过一半路程后就不再滚了）"},
+	Kind.SNOWKING: {"name": "雪人王", "hp": 1700.0, "speed": 0.95, "reward": 240, "color": Color(0.90, 0.94, 1.0), "size": 2.90, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.4, "snowball": true, "entrance_wait": true, "desc": "霜渊的压轴首领：血量高、护甲减免 15%。它一开波就堵在入口，把这波刚出门的杂兵卷成雪球往前送，等这一波出到一半才动身往里走（不会一直蹲到最后）。技能①雪球：每 6 秒朝射程内的一座塔扔雪球，命中后那座塔攻速 −60%、持续 5 秒（塔不会被摧毁）；技能②暴雪：半血后雪球间隔缩短到 60%，并召唤 5 只霜崽；技能③滚雪球：每 16 秒先在身边把至多 3 只杂兵卷成雪球，再向前滚约整条路线的二分之一，沿途把路径上碰到的所有怪物一并卷入后炸开 —— 被卷的怪全程无敌，等于被它白送一段路（它自己走过一半路程后就不再滚了）"},
 	# 第二张图的第 5 波小首领（无尽每 5 波）。外观是程序化 3D 造型（scripts/PineBossModel.gd）：
 	# 一棵会走路的霜松 —— 三层树冠 + 树枝手臂 + 树根脚 + 树顶冰晶。
 	# 技能沿用「小首领」的战吼，但半血「扎根」召唤的是霜崽（冰原杂兵）。
-	Kind.PINELORD: {"name": "霜松", "hp": 680.0, "speed": 1.30, "reward": 85, "color": Color(0.20, 0.52, 0.34), "size": 2.35, "flying": false, "armor": 0.10, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.55, "desc": "霜渊的小首领：一棵会走路的霜松，护甲减免 10%。技能①战吼：每 8 秒给周围小怪 +30% 移速 3 秒；技能②扎根：半血时召唤 2 只霜崽"},
+	Kind.PINELORD: {"name": "霜松", "hp": 680.0, "speed": 1.30, "reward": 85, "color": Color(0.20, 0.52, 0.34), "size": 2.35, "flying": false, "armor": 0.10, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.55, "desc": "霜渊的小首领：一棵会走路的霜松，护甲减免 10%。技能①战吼：每 8 秒给周围小怪 +30% 移速 3 秒；技能②扎根：半血时召唤 7 只霜崽"},
 	# 第三张图「炎龙洞穴」的压轴首领。外观是程序化 3D 造型（scripts/LavaBossModel.gd）：
 	# 骷髅头 + 铜角头冠 + 额头熔火宝石 + 暗红长袍，两只巨大石拳撑在熔岩湖两侧岸上。
 	# 机制和其它首领完全不同：不沿路线走，盘踞在熔岩湖中央，平时无敌不可锁定，定时从两条入口召唤小怪；

@@ -1,5 +1,8 @@
 extends CanvasLayer
 class_name GameUI
+
+const BossSkillDemoScript := preload("res://scripts/BossSkillDemo.gd")
+
 ## 全部 UI 用代码构建：HUD、塔商店、悬停信息、Roguelike 三选一卡牌、结算界面。
 
 var main = null           # Main.gd 实例
@@ -87,6 +90,18 @@ var lbl_best: Label
 var wave_result_root: Control
 var wave_result_stats: Label
 var _pending_cards: Array = []
+
+# 第 10 波（无尽每 10 波）开战前的「首领机制介绍」页：确认后才真正开波
+var boss_intro_root: Control
+var _boss_intro_tag: Label
+var _boss_intro_title: Label
+var _boss_intro_sub: Label
+var _boss_intro_stats: Label
+var _boss_intro_note: Label
+var _boss_intro_scroll: ScrollContainer
+var _boss_intro_sections: GridContainer
+var _boss_intro_start: Button
+var _was_paused_before_boss_intro: bool = false
 
 var _preview_cache: Dictionary = {}   # 波次 -> 预告文本（避免每次刷新都重新洗牌）
 
@@ -227,6 +242,7 @@ func _build() -> void:
 	_build_cards()
 	_build_mutations()
 	_build_wave_result()
+	_build_boss_intro()
 	_build_end()
 	_build_pause()
 	_build_map_switch()      # 放最后：切换器面板要盖在其他面板之上
@@ -2038,6 +2054,384 @@ func _build_wave_result() -> void:
 	vb.add_child(continue_btn)
 
 
+## 第 10 波（无尽模式每 10 波）开战前的「首领机制介绍」页：
+## 进页即暂停，摆出首领面板属性 + 逐条机制；确认「开始战斗」才真正开波，
+## 「返回整备 / ESC」只关页面、不开波，玩家可以先回去调整阵型。
+func _build_boss_intro() -> void:
+	boss_intro_root = Control.new()
+	boss_intro_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	boss_intro_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	boss_intro_root.visible = false
+	ui_root.add_child(boss_intro_root)
+
+	var dim := ColorRect.new()
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.02, 0.03, 0.07, 0.72)
+	boss_intro_root.add_child(dim)
+
+	var wrap := Panel.new()
+	wrap.anchor_left = 0.5
+	wrap.anchor_right = 0.5
+	wrap.anchor_top = 0.5
+	wrap.anchor_bottom = 0.5
+	wrap.offset_left = -600
+	wrap.offset_right = 600
+	wrap.offset_top = -460
+	wrap.offset_bottom = 460
+	_style_panel(wrap)
+	boss_intro_root.add_child(wrap)
+
+	var vb := VBoxContainer.new()
+	_fill(vb, 36, 24, -36, -26)
+	vb.add_theme_constant_override("separation", 8)
+	wrap.add_child(vb)
+
+	_boss_intro_tag = Label.new()
+	_boss_intro_tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_intro_tag.add_theme_font_size_override("font_size", 18)
+	_boss_intro_tag.add_theme_color_override("font_color", Color(1.0, 0.72, 0.42))
+	_boss_intro_tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_boss_intro_tag)
+
+	_boss_intro_title = Label.new()
+	_boss_intro_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_intro_title.add_theme_font_size_override("font_size", 36)
+	if _bold_font != null:
+		_boss_intro_title.add_theme_font_override("font", _bold_font)
+	_boss_intro_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_boss_intro_title)
+
+	_boss_intro_sub = Label.new()
+	_boss_intro_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_intro_sub.add_theme_font_size_override("font_size", 16)
+	_boss_intro_sub.add_theme_color_override("font_color", Color(0.72, 0.78, 0.90))
+	_boss_intro_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_boss_intro_sub)
+
+	_boss_intro_stats = Label.new()
+	_boss_intro_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_intro_stats.add_theme_font_size_override("font_size", 17)
+	_boss_intro_stats.add_theme_color_override("font_color", GOLD_COLOR)
+	_boss_intro_stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(_boss_intro_stats)
+
+	vb.add_child(HSeparator.new())
+
+	_boss_intro_scroll = ScrollContainer.new()
+	_boss_intro_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_boss_intro_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_boss_intro_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(_boss_intro_scroll)
+
+	_boss_intro_sections = GridContainer.new()
+	_boss_intro_sections.columns = 2        # 双列卡片：每条机制下方带动态示意图
+	_boss_intro_sections.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_boss_intro_sections.add_theme_constant_override("h_separation", 12)
+	_boss_intro_sections.add_theme_constant_override("v_separation", 10)
+	_boss_intro_scroll.add_child(_boss_intro_sections)
+
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 14)
+	vb.add_child(footer)
+
+	_boss_intro_note = Label.new()
+	_boss_intro_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_boss_intro_note.add_theme_font_size_override("font_size", 14)
+	_boss_intro_note.add_theme_color_override("font_color", Color(0.62, 0.68, 0.80))
+	_boss_intro_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	footer.add_child(_boss_intro_note)
+
+	var back_btn := Button.new()
+	back_btn.text = "返回整备 (ESC)"
+	back_btn.custom_minimum_size = Vector2(190, 48)
+	back_btn.add_theme_stylebox_override("normal",
+		_round_style(Color(0.10, 0.13, 0.19, 0.95), Color(0.35, 0.45, 0.62, 0.9), 1, 8))
+	back_btn.add_theme_stylebox_override("hover",
+		_round_style(Color(0.16, 0.20, 0.29, 0.98), Color(0.55, 0.68, 0.90, 0.95), 1, 8))
+	back_btn.add_theme_stylebox_override("pressed",
+		_round_style(Color(0.08, 0.10, 0.15, 0.98), Color(0.40, 0.52, 0.74, 0.95), 1, 8))
+	back_btn.add_theme_color_override("font_color", Color(0.82, 0.86, 0.94))
+	back_btn.pressed.connect(_on_boss_intro_back)
+	footer.add_child(back_btn)
+
+	_boss_intro_start = Button.new()
+	_boss_intro_start.text = "开始战斗"
+	_boss_intro_start.custom_minimum_size = Vector2(230, 48)
+	_boss_intro_start.add_theme_font_size_override("font_size", 20)
+	if _bold_font != null:
+		_boss_intro_start.add_theme_font_override("font", _bold_font)
+	_boss_intro_start.add_theme_stylebox_override("normal",
+		_round_style(Color(0.62, 0.16, 0.08, 0.97), Color(1.0, 0.70, 0.34, 0.95), 2, 8))
+	_boss_intro_start.add_theme_stylebox_override("hover",
+		_round_style(Color(0.78, 0.22, 0.10, 0.98), Color(1.0, 0.82, 0.48, 1.0), 2, 8))
+	_boss_intro_start.add_theme_stylebox_override("pressed",
+		_round_style(Color(0.50, 0.12, 0.06, 0.98), Color(1.0, 0.62, 0.28, 1.0), 2, 8))
+	_boss_intro_start.add_theme_color_override("font_color", Color(1.0, 0.95, 0.86))
+	_boss_intro_start.add_theme_color_override("font_hover_color", Color(1.0, 0.98, 0.92))
+	_boss_intro_start.pressed.connect(_on_boss_intro_confirm)
+	footer.add_child(_boss_intro_start)
+
+
+## 一条机制：编号 + 加粗小标题 + 说明文字 + 下方动态示意图。双列卡片，超高时整页可滚动。
+func _boss_intro_section(idx: int, title: String, text: String, accent: Color,
+		demo_id: String) -> PanelContainer:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb := _round_style(Color(0.10, 0.13, 0.19, 0.72),
+		Color(accent.r, accent.g, accent.b, 0.28), 1, 6)
+	sb.content_margin_left = 16
+	sb.content_margin_right = 16
+	sb.content_margin_top = 10
+	sb.content_margin_bottom = 10
+	card.add_theme_stylebox_override("panel", sb)
+
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 14)
+	card.add_child(hb)
+
+	var num := Label.new()
+	num.text = "%02d" % idx
+	num.custom_minimum_size = Vector2(30, 0)
+	num.add_theme_font_size_override("font_size", 20)
+	if _bold_font != null:
+		num.add_theme_font_override("font", _bold_font)
+	num.add_theme_color_override("font_color", Color(accent.r, accent.g, accent.b, 0.95))
+	num.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(num)
+
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 4)
+	hb.add_child(col)
+
+	var t := Label.new()
+	t.text = title
+	t.add_theme_font_size_override("font_size", 19)
+	if _bold_font != null:
+		t.add_theme_font_override("font", _bold_font)
+	t.add_theme_color_override("font_color", accent.lightened(0.35))
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(t)
+
+	var d := Label.new()
+	d.text = text
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	d.add_theme_font_size_override("font_size", 16)
+	d.add_theme_color_override("font_color", Color(0.86, 0.89, 0.95))
+	d.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(d)
+
+	# 技能说明下方：循环播放的 2D 动态示意（暂停时仍会动，见 BossSkillDemo.gd）
+	var demo = BossSkillDemoScript.new()
+	demo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_child(demo)
+	demo.setup(demo_id, accent)
+	return card
+
+
+## 本图压轴首领的属性与全部机制文案。数值直接读 EnemyData 常量，
+## 以后调平衡时介绍页会跟着自动更新，不会和实际技能脱节。
+func _boss_intro_data(kind: int, wave: int, opts: Dictionary) -> Dictionary:
+	var d: Dictionary = Enemy.DATA[kind]
+	var map_name := ""
+	if main != null:
+		map_name = MapDefs.name_of(str(main.get("map_id")))
+	var hp := float(d["hp"]) * Waves.hp_scale(wave, opts)
+	var armor_pct := int(round(float(d.get("armor", 0.0)) * 100.0))
+	var slow_pct := int(round((1.0 - float(d.get("slow_cap", 1.0))) * 100.0))
+	var reward := int(round(float(d["reward"]) * Waves.reward_scale(wave)))
+	var accent: Color = (d["color"] as Color).lightened(0.22)
+	var stats: Array[String] = ["生命 %d" % int(round(hp))]
+	if armor_pct > 0:
+		stats.append("护甲 %d%%" % armor_pct)
+	if slow_pct > 0:
+		stats.append("减速上限 -%d%%" % slow_pct)
+	stats.append("击杀奖励 %d 金" % reward)
+
+	var sections: Array = []
+	match kind:
+		Enemy.Kind.BOSS:
+			sections.append({
+				"demo": "fog",
+				"title": "迷雾封锁（开波即生效）",
+				"text": "开波时在两条路线的中段铺 %d 团白雾（两路 2+1 团，每团半径约 %.1f 格）。雾里的敌人不可锁定、免疫伤害，连身影和血条都看不见，只能等它自己走出雾；收波 / 清场时白雾一并消失。" % [
+					int(EnemyData.FOG_BANK_COUNT),
+					float(EnemyData.FOG_RADIUS) / float(GameGrid.CELL)],
+			})
+			sections.append({
+				"demo": "ambush",
+				"title": "半程登场",
+				"text": "它不会在开波时出现：排在出怪队列正中，等这一波已经出一半才从入口出发 —— 先铺雾，后现身。",
+			})
+			sections.append({
+				"demo": "aura",
+				"title": "技能① 虚空赐福",
+				"text": "每 %.0f 秒给半径 %.1f 内的友军叠 1 层强化：体型 +%d%%、生命上限 +%d%%、移速 +%d%%，最多 %d 层（叠满明显大一圈并泛紫）。" % [
+					float(EnemyData.BOSS_AURA_INTERVAL), float(EnemyData.BOSS_AURA_RADIUS),
+					int(round(float(EnemyData.EMPOWER_SIZE) * 100.0)),
+					int(round(float(EnemyData.EMPOWER_HP) * 100.0)),
+					int(round(float(EnemyData.EMPOWER_SPEED) * 100.0)),
+					int(EnemyData.BOSS_AURA_STACKS)],
+			})
+			sections.append({
+				"demo": "enrage",
+				"title": "技能② 狂暴（半血触发）",
+				"text": "生命首次降到 50%% 时：移速 +%d%%、护甲 %d%%→%d%%，并召唤 %d 只小兵（召唤物击杀不掉金币，只计入击杀数）。" % [
+					int(round(float(EnemyData.BOSS_ENRAGE_HASTE) * 100.0)),
+					armor_pct,
+					int(round((float(d["armor"]) + float(EnemyData.BOSS_ENRAGE_ARMOR)) * 100.0)),
+					int(EnemyData.BOSS_SUMMON)],
+			})
+		Enemy.Kind.SNOWKING:
+			var snow_enrage_pct := int(round(float(EnemyData.SNOWBALL_ENRAGE_COEF) * 100.0))
+			var snow_enrage_interval := float(EnemyData.SNOWBALL_INTERVAL) * float(EnemyData.SNOWBALL_ENRAGE_COEF)
+			var roll_enrage := float(EnemyData.ROLL_INTERVAL) * float(EnemyData.ROLL_ENRAGE_COEF)
+			sections.append({
+				"demo": "entrance",
+				"title": "入口驻守",
+				"text": "开波第一只登场，但先蹲在入口不出来：只放技能、不走路线，直到这一波出怪时间过半才动身 —— 先滚的正是这波刚出门的杂兵。",
+			})
+			sections.append({
+				"demo": "snowball",
+				"title": "技能① 雪球",
+				"text": "每 %.0f 秒朝射程 %.1f 内等级最高的一座塔扔雪球；命中后那座塔攻速 -%d%%、持续 %.0f 秒，塔不会被摧毁。优先压制你的主力塔。" % [
+					float(EnemyData.SNOWBALL_INTERVAL), float(EnemyData.SNOWBALL_RANGE),
+					int(round(float(EnemyData.SNOWBALL_SLOW) * 100.0)),
+					float(EnemyData.SNOWBALL_TIME)],
+			})
+			sections.append({
+				"demo": "blizzard",
+				"title": "技能② 暴雪（半血触发）",
+				"text": "生命首次降到 50%% 时：雪球冷却缩短到 %d%%（每 %.1f 秒一颗），并立刻召唤 %d 只霜崽（击杀不掉金币）。" % [
+					snow_enrage_pct, snow_enrage_interval, int(EnemyData.SNOWBALL_SUMMON)],
+			})
+			sections.append({
+				"demo": "roll",
+				"title": "技能③ 滚雪球",
+				"text": "首次 %.0f 秒后、之后每 %.0f 秒（暴雪后半血冷却 ×%.1f = %.1f 秒）：先在身边半径约 %.0f 格内把至多 %d 只普通杂兵卷成雪球，再沿路线向前滚约整条路线的 %d%%；滚动途中把路径两侧 %.0f 格内碰到的所有怪物一并卷入（不限种类与数量，首领 / 霜崽 / 水面下的怪都收）。被卷的怪全程无敌、不可锁定、也不移动，雪球炸开才放出；它自己走过一半路程后不再滚雪球。" % [
+					float(EnemyData.ROLL_FIRST_DELAY), float(EnemyData.ROLL_INTERVAL),
+					float(EnemyData.ROLL_ENRAGE_COEF), roll_enrage,
+					float(EnemyData.ROLL_RADIUS) / float(GameGrid.CELL),
+					int(EnemyData.ROLL_MAX_GUESTS),
+					int(round(float(EnemyData.ROLL_PATH_RATIO) * 100.0)),
+					float(EnemyData.ROLL_PICKUP_RADIUS) / float(GameGrid.CELL)],
+			})
+		Enemy.Kind.VOLCANO_BOSS:
+			sections.append({
+				"demo": "lava_immune",
+				"title": "盘踞熔岩湖 · 平时无敌",
+				"text": "固定在熔岩湖中央，不沿路线移动、也不会漏进基地。平时完全无敌且不可锁定：所有塔都选不到它，溅射 / 链式 / 持续伤害和异常状态也全部无效。",
+			})
+			sections.append({
+				"demo": "lava_summon",
+				"title": "召唤小怪与水晶能量",
+				"text": "登场 %.1f 秒后首次召唤，之后每 %.1f 秒从两条入口交替放出 %d 只小怪（小鬼 / 疾行者 / 盾卫）。每击杀 1 只非首领敌人（波次小怪和召唤物都算）水晶能量 +1，满 %d 只触发「水晶能量爆发」；召唤物击杀不掉金币，但计入充能。" % [
+					float(EnemyData.LAVA_BOSS_FIRST_SUMMON), float(EnemyData.LAVA_BOSS_SUMMON_INTERVAL),
+					int(EnemyData.LAVA_BOSS_SUMMON_COUNT), int(EnemyData.LAVA_BOSS_KILLS_REQUIRED)],
+			})
+			sections.append({
+				"demo": "lava_stun",
+				"title": "水晶能量爆发 · 眩晕显形",
+				"text": "能量充满时：熔心之主眩晕 %.0f 秒并显形，所有塔无视射程都能锁定集火它；场上所有小怪同时被眩晕（期间新刷出的怪也会眩晕）。眩晕结束后它清除自身异常、恢复无敌并继续召唤，能量清零重新充能。" % float(EnemyData.LAVA_BOSS_STUN_TIME),
+			})
+			sections.append({
+				"demo": "lava_p2",
+				"title": "半血二阶段",
+				"text": "生命首次降到 50%% 时：立刻结束当前眩晕窗口并恢复无敌，清除自身异常；召唤物血量 ×%.1f、移速 ×%.2f，并混入重甲巨魔。" % [
+					float(EnemyData.LAVA_BOSS_P2_HP_MUL), float(EnemyData.LAVA_BOSS_P2_SPEED_MUL)],
+			})
+			sections.append({
+				"demo": "lava_erupt",
+				"title": "岩浆团砸塔（二阶段）",
+				"text": "进入二阶段立刻并每 %.0f 秒随机选 %d~%d 座塔，目标位置出现红圈「岩浆来袭!」，%.1f 秒后岩浆团砸落摧毁该塔：不退金币，但塔位清空可重新建塔。把主力输出分散开，别全押在红圈里的塔上。" % [
+					float(EnemyData.LAVA_BOSS_ERUPT_INTERVAL), int(EnemyData.LAVA_BOSS_ERUPT_MIN),
+					int(EnemyData.LAVA_BOSS_ERUPT_MAX), float(EnemyData.LAVA_BOSS_ERUPT_WARN)],
+			})
+			sections.append({
+				"demo": "lava_finale",
+				"title": "击败与终章",
+				"text": "击败后它沉入岩浆，紫晶心脏飞入终焉水晶，净化光波清除全图残敌并直接通关（终章不再选遗物）。",
+			})
+		_:
+			sections.append({"demo": "generic", "title": "首领机制", "text": str(d.get("desc", ""))})
+
+	return {
+		"name": str(d["name"]),
+		"map_name": map_name,
+		"accent": accent,
+		"stats": " · ".join(stats),
+		"sections": sections,
+	}
+
+
+## 由 Main.start_wave() 在首领波开战前调用：填充内容、暂停并显示。
+func show_boss_intro(kind: int, wave: int, opts: Dictionary = {}) -> void:
+	if boss_intro_root == null:
+		return
+	close_mutation_panel()
+	var info := _boss_intro_data(kind, wave, opts)
+	var accent: Color = info["accent"]
+	_boss_intro_tag.text = "⚠ 第 %d 波 · 压轴首领战前须知" % wave
+	_boss_intro_title.text = str(info["name"])
+	_boss_intro_title.add_theme_color_override("font_color", accent.lightened(0.18))
+	_boss_intro_sub.text = "%s · 第 %d 波压轴首领" % [str(info["map_name"]), wave]
+	_boss_intro_stats.text = str(info["stats"])
+	_boss_intro_note.text = "确认后立即开始第 %d 波；返回整备 (ESC) 可先调整阵型" % wave
+	for c in _boss_intro_sections.get_children():
+		c.free()
+	var idx := 1
+	for sec in info["sections"]:
+		_boss_intro_sections.add_child(
+			_boss_intro_section(idx, str(sec["title"]), str(sec["text"]), accent,
+				str(sec.get("demo", "generic"))))
+		idx += 1
+	_boss_intro_scroll.scroll_vertical = 0
+	if not boss_intro_root.visible:
+		_was_paused_before_boss_intro = get_tree().paused
+		get_tree().paused = true
+	boss_intro_root.visible = true
+	Sound.play("wave")
+	if _boss_intro_start != null:
+		_boss_intro_start.grab_focus()
+
+
+func boss_intro_visible() -> bool:
+	return boss_intro_root != null and boss_intro_root.visible
+
+
+## 关闭页面并恢复打开前的暂停状态；页面本来没开时什么都不做
+func _close_boss_intro() -> void:
+	if boss_intro_root == null or not boss_intro_root.visible:
+		return
+	boss_intro_root.visible = false
+	if not _was_paused_before_boss_intro:
+		get_tree().paused = false
+	_was_paused_before_boss_intro = false
+
+
+## ESC 返回整备：只关页面、不开波
+func hide_boss_intro() -> void:
+	if not boss_intro_visible():
+		return
+	Sound.play("click")
+	_close_boss_intro()
+
+
+## 确认开战：先恢复暂停并关页面，再让 Main 跳过介绍直接开这一波
+func _on_boss_intro_confirm() -> void:
+	if not boss_intro_visible():
+		return
+	Sound.play("click")
+	_close_boss_intro()
+	if main != null:
+		main.call("start_wave", true)
+
+
+func _on_boss_intro_back() -> void:
+	hide_boss_intro()
+
+
 func _build_pause() -> void:
 	pause_root = Control.new()
 	pause_root.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -2453,6 +2847,7 @@ func _popup_blocked() -> bool:
 	return (codex_root != null and codex_root.visible) \
 		or (card_root != null and card_root.visible) \
 		or (mutation_root != null and mutation_root.visible) \
+		or (boss_intro_root != null and boss_intro_root.visible) \
 		or (end_root != null and end_root.visible) \
 		or (wave_result_root != null and wave_result_root.visible) \
 		or (map_root != null and map_root.visible) \
