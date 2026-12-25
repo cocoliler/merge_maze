@@ -88,10 +88,6 @@ var wave_result_root: Control
 var wave_result_stats: Label
 var _pending_cards: Array = []
 
-var end_btn2: Button
-var end_btn_next: Button             # 「前往下一张地图」（只有存在下一张图时才显示）
-var _end_next_id: String = ""
-
 var _preview_cache: Dictionary = {}   # 波次 -> 预告文本（避免每次刷新都重新洗牌）
 
 var info_actions: HBoxContainer
@@ -1981,32 +1977,13 @@ func _build_end() -> void:
 	end_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(end_sub)
 
-	# 胜利后「前往下一张地图」和「重新开始」并排；失败时前者隐藏、后者铺满
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	vb.add_child(row)
-
-	end_btn_next = Button.new()
-	end_btn_next.text = "前往下一张地图"
-	end_btn_next.custom_minimum_size = Vector2(0, 52)
-	end_btn_next.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	end_btn_next.visible = false
-	end_btn_next.pressed.connect(_on_end_next)
-	row.add_child(end_btn_next)
-
+	# 胜利 / 失败结算都只留「重新开始」；第十波选完遗物会自动前往下一章，不再手动点跳转
 	var b := Button.new()
 	b.text = "重新开始"
 	b.custom_minimum_size = Vector2(0, 52)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b.pressed.connect(_on_restart)
-	row.add_child(b)
-
-	end_btn2 = Button.new()
-	end_btn2.text = "继续无尽模式"
-	end_btn2.custom_minimum_size = Vector2(0, 52)
-	end_btn2.visible = false
-	end_btn2.pressed.connect(_on_endless)
-	vb.add_child(end_btn2)
+	vb.add_child(b)
 
 
 func _build_wave_result() -> void:
@@ -2080,8 +2057,8 @@ func _build_pause() -> void:
 	wrap.anchor_bottom = 0.5
 	wrap.offset_left = -220
 	wrap.offset_right = 220
-	wrap.offset_top = -195
-	wrap.offset_bottom = 195
+	wrap.offset_top = -235
+	wrap.offset_bottom = 235
 	_style_panel(wrap)
 	pause_root.add_child(wrap)
 
@@ -2109,6 +2086,12 @@ func _build_pause() -> void:
 	restart.pressed.connect(_on_restart)
 	vb.add_child(restart)
 
+	var save_quit := Button.new()
+	save_quit.text = "保存并返回主界面"
+	save_quit.custom_minimum_size = Vector2(0, 56)
+	save_quit.pressed.connect(_on_save_and_quit)
+	vb.add_child(save_quit)
+
 	# 画质档：卡到整台电脑都发涩的时候，这里直接把阴影 / 特效 / 3D 分辨率降下来
 	btn_quality = Button.new()
 	btn_quality.custom_minimum_size = Vector2(0, 56)
@@ -2125,10 +2108,7 @@ func refresh() -> void:
 		map_short = MapDefs.short_of(str(main.get("map_id")))
 	if map_short != "":
 		map_short += " · "
-	if main != null and bool(main.get("endless")):
-		lbl_wave.text = "%s无尽  波次 %d" % [map_short, GameState.wave]
-	else:
-		lbl_wave.text = "%s波次  %d / %d" % [map_short, GameState.wave, Waves.TOTAL]
+	lbl_wave.text = "%s波次  %d / %d" % [map_short, GameState.wave, Waves.TOTAL]
 	# 水晶无敌时给个常驻标记：面板关掉以后也要一眼看出现在扣不扣血
 	lbl_lives.text = "生命  %d%s" % [
 		GameState.lives, "  ∞ 无敌" if GameState.crystal_invincible else ""]
@@ -2303,7 +2283,7 @@ func _refresh_wave_button() -> void:
 	_set_wave_style(_wave_style_gold)
 	btn_wave.add_theme_stylebox_override("disabled", _wave_style_locked)
 
-	if GameState.wave >= Waves.TOTAL and not bool(main.get("endless")):
+	if GameState.wave >= Waves.TOTAL:
 		wave_title.text = "已通关"
 		wave_title.add_theme_color_override("font_color", Color(0.62, 0.64, 0.68))
 		wave_sub.text = ""
@@ -2617,27 +2597,17 @@ func _on_mutation_picked(id: String) -> void:
 		main.call("apply_mutation", id)
 
 
-## next_map_id 非空时，结算面板会多出「前往下一张地图」按钮（第十波守住后才有）。
-func show_end(win: bool, next_map_id: String = "") -> void:
+## 胜利 / 失败结算：不再有「继续无尽模式」和「前往下一张地图」，第十波选完遗物已自动切章
+func show_end(win: bool) -> void:
 	close_mutation_panel()
-	_end_next_id = next_map_id
 	if win:
-		end_title.text = "黎明降临"
+		end_title.text = "恭喜通关 · 黎明降临"
 		end_title.add_theme_color_override("font_color", Color(0.45, 1.0, 0.60))
-		var extra := ""
-		if next_map_id != "":
-			extra = "\n古道的尽头是「%s」—— 新的战场。\n新地图的焰心与金币会重置。" % MapDefs.name_of(next_map_id)
-		end_sub.text = "终焉水晶仍在呼吸。\n你守住了全部 %d 波蚀潮，剩余焰心（生命）：%d%s\n可继续挑战「余潮」无尽模式！" % [Waves.TOTAL, GameState.lives, extra]
-		end_btn2.visible = true
-		end_btn_next.visible = next_map_id != ""
-		if next_map_id != "":
-			end_btn_next.text = "前往「%s」" % MapDefs.name_of(next_map_id)
+		end_sub.text = "熔心之主的心脏已与终焉水晶融为一体。\n你守住了全部 %d 波蚀潮，水晶被彻底强化，剩余焰心（生命）：%d\n蚀潮退去，世界得救，黎明降临。" % [Waves.TOTAL, GameState.lives]
 	else:
 		end_title.text = "水晶熄灭"
 		end_title.add_theme_color_override("font_color", Color(1.0, 0.45, 0.45))
 		end_sub.text = "在第 %d 波倒下 —— 永夜吞没了%s。\n再试一次吧。" % [GameState.wave, MapDefs.short_of(str(main.get("map_id")) if main != null else "")]
-		end_btn2.visible = false
-		end_btn_next.visible = false
 	end_root.visible = true
 
 
@@ -2718,6 +2688,7 @@ func _on_restart() -> void:
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	GameState.reset()
+	GameState.clear_run_save()
 	# 重开当前地图：场景文件里不存地图 id，必须把当前图写回 pending_id，
 	# 否则 reload 后会掉回默认地图（第二张图重开会莫名其妙回到裂谷）
 	if main != null:
@@ -2757,20 +2728,13 @@ func update_quality_text(base: int) -> void:
 	btn_quality.text = "画质：%s" % names[clampi(base, 0, 2)]
 
 
-func _on_endless() -> void:
+## 暂停面板「保存并返回主界面」：保存这一局后回标题页（不是退出到桌面）
+func _on_save_and_quit() -> void:
 	Sound.play("click")
 	if main != null:
-		main.call("continue_endless")
-
-
-## 结算面板「前往下一张地图」：新图从零开始（金币 / 焰心重置，塔和卡牌不继承）
-func _on_end_next() -> void:
-	Sound.play("click")
-	if main == null or _end_next_id == "":
-		return
-	get_tree().paused = false
-	Engine.time_scale = 1.0
-	main.call("go_to_next_map")
+		main.call("save_and_return_title")
+	else:
+		get_tree().change_scene_to_file("res://scenes/Title.tscn")
 
 
 func show_pause(p: bool) -> void:

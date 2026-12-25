@@ -568,6 +568,8 @@ var _routes: Array = []               # [{pts, cum, len}]，每个 lane 一条
 var _home_root: Node3D
 var _crystal: Node3D
 var _home_ring: MeshInstance3D
+var _home_light: OmniLight3D
+var _crystal_empowered: bool = false   # 熔心之主心脏融合后，水晶被永久强化
 var _t: float = 0.0
 
 ## 基地水晶（封面图同款「水晶圣所」）尺寸：水晶簇根节点离地高度 / 中央主晶高度（相对根节点）
@@ -1297,8 +1299,39 @@ func _build_home() -> void:
 	light.omni_range = 11.0
 	light.position.y = 2.3
 	_home_root.add_child(light)
+	_home_light = light
 
 	_build_home_bar()
+
+
+## 基地水晶的世界坐标（心脏过场飞向它时用）
+func crystal_world_position() -> Vector3:
+	if _crystal != null and is_instance_valid(_crystal):
+		return _crystal.global_position
+	return Vector3.ZERO
+
+
+## 熔心之主的心脏与水晶融合：水晶簇变大、光环与点光源转到紫金 + 原地图色并提亮，
+## 同时放一圈强化冲击波 —— 视觉上「强化水晶、拯救世界」。
+func empower_crystal() -> void:
+	if _crystal == null or not is_instance_valid(_crystal):
+		return
+	_crystal_empowered = true
+	var boost_tw := create_tween()
+	boost_tw.tween_property(_crystal, "scale", Vector3(1.28, 1.38, 1.28), 0.85) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
+	var purified := _crystal_glow.lerp(Color(0.92, 0.72, 1.0), 0.42)
+	_crystal_glow = purified
+	_crystal_accent = _crystal_accent.lerp(Color(1.0, 0.80, 0.36), 0.45)
+	if _home_ring != null and is_instance_valid(_home_ring):
+		var rm := _home_ring.material_override as StandardMaterial3D
+		if rm != null:
+			boost_tw.parallel().tween_property(rm, "albedo_color",
+				Color(purified.r, purified.g, purified.b, 0.55), 0.85)
+	if _home_light != null and is_instance_valid(_home_light):
+		boost_tw.parallel().tween_property(_home_light, "light_color", purified, 0.85)
+		boost_tw.parallel().tween_property(_home_light, "light_energy", 4.8, 0.85)
+		boost_tw.parallel().tween_property(_home_light, "omni_range", 15.0, 0.85)
 
 
 ## 基地水晶的配色表：MapDefs 的 crystal 字段覆盖默认青蓝

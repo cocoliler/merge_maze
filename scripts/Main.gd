@@ -22,7 +22,7 @@ const INTEREST_CAP := 150
 ## 遗物只在第 5 / 10 波结束时三选一（原来每波都给），跨地图由 GameState 带走。
 const RELIC_WAVES := [5, 10]
 
-## 同屏敌人软上限：无尽模式后期一波就是几百只，同屏数量失控时单帧时间会明显上升
+## 同屏敌人软上限：波次后期一波几百只时同屏数量失控会明显拉高单帧时间
 ## （每只怪都要走 _process，每座塔每帧都要遍历全场敌人）。
 ## 超过上限只是**延迟出怪**，波次阵容完全不变，玩家的压力也不会凭空变大 ——
 ## 这是「长时间挂机越玩越卡」的兜底阀，而不是重做数值。
@@ -66,10 +66,12 @@ var spawn_queue: Array = []
 var spawn_timer: float = 0.0
 var spawn_cursor: int = 0
 var taken_cards := {}
-var _pending_end_after_cards: bool = false   # 第 10 波遗物选完后再弹通关面板
+var _pending_end_after_cards: bool = false   # 第 10 波遗物选完后自动前往下一章
+var _finale_active: bool = false             # 第三关 boss 沉入岩浆 → 心脏升起 → 强化水晶的过场进行中
+var _heart_node: Node3D = null               # 过场中的熔心之主心脏（3D 模型）
+var _heart_t: float = 0.0
 var game_over: bool = false
 var won: bool = false
-var endless: bool = false
 var _last_lives: int = 9999
 var game_speed := 1.0           # 游戏速度倍率（1x / 2x）
 var _wave_kills_start: int = 0
@@ -136,7 +138,7 @@ var _bg: bool = false        # 当前是不是后台状态
 # ---------------------------------------------------------------- 压力自测（--soak）
 #
 # 「玩到途中才卡、卡起来整台电脑都不动」这种问题，手动打一局没法复现也没法等 ——
-# 所以给一个命令行开关：自动满编塔 + 无敌 + 2 倍速 + 从第 20 波起无尽连波，
+# 所以给一个命令行开关：自动满编塔 + 无敌 + 2 倍速 + 从第 20 波起连续开波，
 # 定时把塔升满，跑够指定秒数后自动退出并打印一份统计。人只要双击脚本、离开电脑、
 # 回来把控制台那几行和 user://perf.log 发出来。
 var _soak_want: float = 0.0      # >0 表示命令行要求跑压力自测（秒）
@@ -174,10 +176,17 @@ func _ready() -> void:
 	get_tree().paused = false
 	GameState.reset()
 	# 跨地图只继承遗物：金币 / 生命 / 波次仍由 reset() 归零，buff 与已拿卡牌从 autoload 取回。
-	var carried := GameState.take_carried_relics()
-	if not carried["buffs"].is_empty():
-		GameState.buffs = carried["buffs"]
-	taken_cards = carried["cards"]
+	# 若这次是从标题页「继续游戏」进来的，则改由局内进度快照整体还原（含塔与波次）。
+	var restore := GameState.pending_run_restore
+	GameState.pending_run_restore = {}
+	if restore.is_empty():
+		var carried := GameState.take_carried_relics()
+		if not carried["buffs"].is_empty():
+			GameState.buffs = carried["buffs"]
+		taken_cards = carried["cards"]
+	else:
+		GameState.carried_buffs.clear()
+		GameState.carried_cards.clear()
 	GameState.load_save()
 	Fx.reset_counters()
 	# 画质档位是 static 的，重开一局要把上一局降过的档还原，否则新场景一进来就是半分辨率
@@ -245,6 +254,10 @@ func _ready() -> void:
 	GameState.wave_changed.connect(_on_stat_changed)
 
 	ui.refresh()
+	if not restore.is_empty():
+		_apply_run_restore(restore)
+	else:
+		_save_run()   # 开局即写入进度快照，退出时再覆盖成最新状态
 
 	print("[Main] 地图 %s（%s）：%d 条路线 / %d 个布防台" % [
 		map_id, MapDefs.name_of(map_id), grid.lanes.size(), grid.build_slots.size()])
@@ -274,6 +287,9 @@ func _ready() -> void:
 ## 桌面合成会被挤掉帧，用户看到的就是「整台电脑都卡」。
 func _notification(what: int) -> void:
 	match what:
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			# 关窗前存下这一局进度，下次从标题页「继续游戏」接着打
+			_save_run()
 		NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_OUT:
 			_bg = true
 			_apply_fps_cap()
@@ -705,7 +721,7 @@ func _log_frame(delta: float) -> void:
 	_perf_over = 0
 
 
-## 压力自测：命令行 `-- --soak[=秒数]` 触发。满编塔 + 无敌 + 2 倍速 + 从第 20 波起无尽连波，
+## 压力自测：命令行 `-- --soak[=秒数]` 触发。满编塔 + 无敌 + 2 倍速 + 从第 20 波起连续开波，
 ## 每 2 分钟把塔升满，跑够时间自动退出并打印统计。目的只有一个：
 ## 让「玩到途中才卡」能够**无人值守**地复现，而不是让人坐着打一局碰运气。
 func _start_soak() -> void:
@@ -725,7 +741,7 @@ func _start_soak() -> void:
 	Engine.time_scale = 2.0
 	if ui != null:
 		ui.update_speed(game_speed)
-	print("[Soak] 压力自测开始：%.0f 秒 / %d 座塔 / 第 %d 波起无尽连波 / 2 倍速 / 渲染器 %s" % [
+	print("[Soak] 压力自测开始：%.0f 秒 / %d 座塔 / 第 %d 波起连续开波 / 2 倍速 / 渲染器 %s" % [
 		_soak_want, grid.build_slots.size(), GameState.wave,
 		RenderingServer.get_current_rendering_method()])
 
@@ -792,6 +808,82 @@ func _exit_tree() -> void:
 	if _perf_file != null:
 		_perf_file.flush()
 		_perf_file = null
+
+
+## 暂停面板「保存并返回主界面」：存好当前进度后回标题页，下次点「继续游戏」接着打
+func save_and_return_title() -> void:
+	_save_run()
+	get_tree().paused = false
+	Engine.time_scale = 1.0
+	MapDefs.pending_id = ""
+	get_tree().change_scene_to_file("res://scenes/Title.tscn")
+
+
+## 把当前地图的进度（地图 / 波次 / 资源 / 遗物 / 塔）写成一局快照。
+## 战斗中退出时把波次回退 1，避免跳过正在打的这一波直接拿下一波的奖励。
+func _save_run() -> void:
+	if _soak or ui == null or grid == null:
+		return
+	var towers_data := []
+	for t in grid.towers.values():
+		if t == null or not is_instance_valid(t):
+			continue
+		towers_data.append({
+			"kind": int(t.kind), "cx": t.cell.x, "cy": t.cell.y,
+			"level": int(t.level), "value": int(t.value),
+			"priority": int(t.priority), "mutation": str(t.mutation),
+		})
+	var save_wave := maxi(GameState.wave - (1 if wave_active else 0), 0)
+	GameState.write_run_save({
+		"version": 1,
+		"map_id": map_id,
+		"wave": save_wave,
+		"gold": GameState.gold,
+		"lives": GameState.lives,
+		"buffs": GameState.buffs.duplicate(true),
+		"taken_cards": taken_cards.duplicate(true),
+		"towers": towers_data,
+		"ice_opened": GameState.ice_opened,
+	})
+
+
+## 从标题页「继续游戏」进来的还原：重建塔（含等级 / 变异 / 目标优先级）与资源、遗物
+func _apply_run_restore(snap: Dictionary) -> void:
+	# 合并而不是直接替换：兼容旧存档 / 缺字段的 buff，避免 UI 读到不存在的键
+	var merged_buffs := GameState.buffs.duplicate(true)
+	var saved_buffs = snap.get("buffs", {})
+	if saved_buffs is Dictionary:
+		for k in saved_buffs.keys():
+			merged_buffs[k] = saved_buffs[k]
+	GameState.buffs = merged_buffs
+	taken_cards = snap.get("taken_cards", {})
+	GameState.gold = int(snap.get("gold", GameState.START_GOLD))
+	GameState.lives = maxi(int(snap.get("lives", GameState.START_LIVES)), 1)
+	GameState.set_wave(clampi(int(snap.get("wave", 0)), 0, Waves.TOTAL))
+	GameState.ice_opened = bool(snap.get("ice_opened", false))
+	_last_lives = GameState.lives
+	for td in snap.get("towers", []):
+		if not td is Dictionary:
+			continue
+		var k := int(td.get("kind", Tower.Kind.ARROW))
+		if not Tower.DATA.has(k):
+			continue
+		var c := Vector2i(int(td.get("cx", 0)), int(td.get("cy", 0)))
+		if not grid.in_bounds(c) or not grid.is_build_slot(c) or grid.towers.has(grid.idx(c)):
+			continue
+		_place_tower(k, c)
+		var t = grid.towers[grid.idx(c)]
+		var lv := clampi(int(td.get("level", 1)), 1, Tower.MAX_LEVEL)
+		while int(t.level) < lv:
+			t.level_up()
+		t.priority = clampi(int(td.get("priority", Tower.Priority.FRONT)), 0, 3)
+		t.value = int(td.get("value", 0))
+		var mut := str(td.get("mutation", ""))
+		if mut != "" and t.can_mutate():
+			t.apply_mutation(mut)
+	GameState.gold_changed.emit(GameState.gold)
+	GameState.lives_changed.emit(GameState.lives)
+	ui.refresh()
 
 
 func _build_hover_marker() -> void:
@@ -1408,10 +1500,12 @@ func _spawn_next() -> void:
 		var boss_path: Array[Vector3] = []
 		var b := Enemy.new()
 		enemies_root.add_child(b)
-		b.spawn(k, grid.cell_to_world(boss_cell), boss_path,
-			Waves.hp_scale(GameState.wave, _wave_opts()), GameState.wave)
-		_flash_info("熔心之主从熔岩湖中现身！它平时无敌并不断召唤小怪 —— 击杀小怪积攒水晶能量，能量满时水晶爆发：它会眩晕并显形，所有塔无视射程都能攻击它！半血后进入二阶段：召唤物更强，并会伸手从湖里抓起岩浆团砸毁 1~2 座塔")
-		Sound.play("wave")
+		var boss_pos := grid.cell_to_world(boss_cell)
+		b.spawn(k, boss_pos, boss_path,
+			Waves.hp_scale(GameState.wave, _wave_opts()), GameState.wave,
+			Vector2i(-1, -1), 0.0, 2.2)
+		_play_boss_eruption(boss_pos, b)
+		_flash_info("整湖火山喷发！熔心之主随火柱破浆而出。它平时无敌并不断召唤小怪 —— 击杀小怪积攒水晶能量，能量满时水晶爆发：它会眩晕并显形，所有塔无视射程都能攻击它！半血后立刻恢复无敌进入二阶段：召唤物更强，并会伸手从湖里抓起岩浆团砸毁 1~2 座塔")
 		return
 	# 大部分时候两条线交替出怪（保证两边都有人压），偶尔连发同一侧，制造「一边倒」的冲锋
 	if spawns.size() > 1 and randf() > 0.25:
@@ -1512,6 +1606,52 @@ func _spawn_lava_eruption(pos: Vector3, heavy: bool = true, loud: bool = true) -
 	fx.setup(pos, heavy)
 	if loud:
 		Sound.play("explosion", -5.0)
+
+
+## 熔心之主登场演出：整湖连环火山大喷发，配合 Enemy._animate_lava_boss_emerge 的两段破浆 ——
+## 前 3 柱先在湖心 + 双拳破浆的湖面位置炸开（石拳从岩浆里伸出），约 1.05 秒后湖心再炸一柱，
+## 躯干与头骨随之升起。
+func _play_boss_eruption(center: Vector3, boss: Node = null) -> void:
+	var surf := grid.lava_surface_y()
+	var p_left := Vector3(center.x - 3.9, surf, center.z + 2.9)
+	var p_right := Vector3(center.x + 5.9, surf, center.z + 2.9)
+	if boss != null and is_instance_valid(boss) and boss.get("_lava_model") != null:
+		var hl = LavaBossModel.get_hand(boss.get("_lava_model"), -1)
+		var hr = LavaBossModel.get_hand(boss.get("_lava_model"), 1)
+		if hl is Node3D:
+			p_left = Vector3((hl as Node3D).global_position.x, surf, (hl as Node3D).global_position.z)
+		if hr is Node3D:
+			p_right = Vector3((hr as Node3D).global_position.x, surf, (hr as Node3D).global_position.z)
+	var pts := [
+		Vector3(center.x, surf, center.z),
+		p_left,
+		p_right,
+		Vector3(center.x, surf, center.z),
+	]
+	for i in range(pts.size()):
+		if i > 0:
+			await get_tree().create_timer(0.22 if i < 3 else 0.40).timeout
+		if not is_instance_valid(self):
+			return
+		var fx := LavaEruption.new()
+		fx.name = "BossEruption"
+		fx.process_mode = Node.PROCESS_MODE_PAUSABLE
+		add_child(fx)
+		fx.setup_wave(pts[i], 1.35 if i == 0 else (1.15 if i == 3 else 0.95))
+		if i == 0:
+			Fx.flash(self, pts[0] + Vector3(0.0, 2.0, 0.0), Color(1.0, 0.52, 0.10), 4.6, 0.85)
+			Fx.ring(self, pts[0], Color(1.0, 0.38, 0.06), 7.2, 1.05)
+			Fx.damage_number(self, pts[0] + Vector3(0.0, 5.0, 0.0),
+				"熔心之主破岩而出!", Color(1.0, 0.58, 0.18), true)
+			Sound.play("explosion", -3.0)
+			Sound.play("wave")
+			_shake_camera(0.55, 1.1)
+		elif i == 3:
+			# 双拳已扣住两岸，湖心再炸开，首领躯干破浆升起
+			Fx.flash(self, pts[3] + Vector3(0.0, 1.6, 0.0), Color(1.0, 0.48, 0.08), 3.8, 0.75)
+			Fx.ring(self, pts[3], Color(1.0, 0.36, 0.06), 6.2, 0.95)
+			Sound.play("explosion", -4.0)
+			_shake_camera(0.40, 0.85)
 
 
 ## 「熔心喷发」波次的专属演出：三个湖心喷口错峰爆开，每个都用整套大喷发特效
@@ -1795,7 +1935,7 @@ func _wave_opts() -> Dictionary:
 	# 本图的压轴首领：霜渊是雪人王（丢雪球压塔攻速），没配置就还是通用大首领
 	if bool(md.get("snowking", false)):
 		opts["big_boss"] = Enemy.Kind.SNOWKING
-	# 本图的小首领：霜渊是霜松（第 5 波与无尽每 5 波），没配置就还是通用小首领
+	# 本图的小首领：霜渊是霜松（第 5 波），没配置就还是通用小首领
 	if bool(md.get("pineboss", false)):
 		opts["mini_boss"] = Enemy.Kind.PINELORD
 	# 本图的压轴首领：炎龙洞穴是熔心之主（熔岩湖固定 boss，召唤 + 水晶能量爆发 + 二阶段抓岩浆砸塔）
@@ -1832,25 +1972,26 @@ func _end_wave() -> void:
 	var relic_due := RELIC_WAVES.has(GameState.wave)
 	ui.set_wave_busy(false)
 
-	if GameState.wave == Waves.TOTAL and not endless:
+	if GameState.wave == Waves.TOTAL:
 		won = true
 		game_over = true
 		GameState.running = false
 		GameState.best_wave = maxi(GameState.best_wave, GameState.wave)
 		GameState.save_best()
-		# 第十波也是遗物波：先选完遗物再弹通关面板，不能把最后一次三选一吞掉
-		if relic_due:
+		# 前两章第十波先选完遗物再自动前往下一章；
+		# 终章打完熔心之主不再给遗物，心脏融合 + 光波清场后直接恭喜通关
+		if relic_due and MapDefs.next_id(map_id) != "":
 			var final_cards := Cards.offer(3, taken_cards)
 			if final_cards.size() > 0:
 				_pending_end_after_cards = true
 				ui.show_wave_result(kills, leaks, final_cards)
 				return
-		# 第十波守住后如果还有下一张地图，结算面板上就多一个「前往」按钮
-		ui.show_end(true, MapDefs.next_id(map_id))
+		_finish_chapter()
 		return
 
 	# 只有第 5 / 10 波结束才给遗物；其余波次不再弹三选一
 	if not relic_due:
+		_save_run()
 		_show_pending_unlock()
 		return
 
@@ -1878,14 +2019,169 @@ func _show_pending_unlock() -> void:
 	_pending_unlock_msg = ""
 
 
-func continue_endless() -> void:
-	endless = true
-	game_over = false
-	won = false
-	GameState.running = true
+## 第十波打完调用：前两章选完遗物后自动切图，终章心脏融合 / 光波清场后直接弹「恭喜通关」结算
+func _finish_chapter() -> void:
+	if MapDefs.next_id(map_id) != "":
+		go_to_next_map()
+		return
+	GameState.clear_run_save()
 	if ui != null:
-		ui.hide_end()
-		ui.refresh()
+		ui.show_end(true)
+
+
+# ---------------------------------------------------------------- 第三关 boss 死亡过场
+#
+# 熔心之主死亡后缓缓沉入岩浆（Enemy._sink_into_lava，约 2.55 秒），
+# 随后它的紫晶熔火心脏从湖底升起、飞向基地水晶并融合：
+# 水晶被强化、焰心回补，世界得救；过场结束后才结算第 10 波并进入通关流程。
+
+## 由 Enemy._sink_into_lava() 调用；origin 是熔岩湖中心（boss 格修正后的世界坐标）
+func play_lava_boss_heart_finale(origin: Vector3) -> void:
+	if _finale_active or game_over or grid == null:
+		return
+	_finale_active = true
+	_heart_t = 0.0
+	_flash_info("熔心之主缓缓沉入岩浆……湖底有一股紫红的光正在升起")
+	_info_hold = 3.2
+	var target := grid.crystal_world_position() + Vector3(0.0, 1.55, 0.0)
+	var rise_end := origin + Vector3(0.0, 2.35, 0.0)
+	var arc_mid := origin.lerp(target, 0.5) + Vector3(0.0, 3.4, 0.0)
+	# 先造好心脏藏在湖面之下，这样后面的补间链能直接绑定节点（延迟再创建会拿到 null）
+	var heart := _spawn_boss_heart(origin)
+	if heart == null:
+		_finale_active = false
+		return
+	var tw := create_tween()
+	# 等 boss 沉得差不多，心脏才破浆而出
+	tw.tween_interval(2.05)
+	tw.tween_callback(func() -> void:
+		if not is_instance_valid(heart):
+			return
+		heart.visible = true
+		Fx.flash(enemies_root, origin + Vector3(0.0, 0.4, 0.0), Color(0.82, 0.35, 1.0), 2.6, 0.55)
+		Fx.ring(enemies_root, origin, Color(1.0, 0.45, 0.10), 3.2, 0.70)
+		Fx.ring(enemies_root, origin, Color(0.72, 0.35, 1.0), 2.4, 0.60)
+		Sound.play("wave")
+	)
+	tw.tween_property(heart, "global_position", rise_end, 1.55) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+	tw.parallel().tween_property(heart, "scale", Vector3.ONE * 1.05, 1.55)
+	tw.parallel().tween_property(heart, "rotation:y", 1.8, 1.55)
+	tw.tween_callback(func() -> void:
+		_flash_info("熔心之主的心脏破浆而出！紫晶与熔火交织，正飞向终焉水晶……")
+		_info_hold = 2.6
+		if enemies_root != null and is_instance_valid(enemies_root):
+			Fx.ring(enemies_root, origin, Color(0.78, 0.38, 1.0), 3.6, 0.8)
+			Fx.flash(enemies_root, rise_end, Color(0.86, 0.42, 1.0), 1.8, 0.45)
+		Sound.play("levelup")
+	)
+	# 先抬升划出一道弧线，再俯冲扑向基地水晶
+	tw.tween_property(heart, "global_position", arc_mid, 0.90).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(heart, "rotation:y", 3.6, 0.90)
+	tw.tween_property(heart, "global_position", target, 0.95) \
+		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_CUBIC)
+	tw.parallel().tween_property(heart, "rotation:y", 5.2, 0.95)
+	tw.tween_callback(_absorb_boss_heart)
+	tw.tween_interval(1.15)
+	tw.tween_callback(func() -> void:
+		_finale_active = false
+		if not game_over and wave_active and get_tree().get_nodes_in_group("enemies").is_empty():
+			_end_wave()
+	)
+
+
+func _spawn_boss_heart(origin: Vector3) -> Node3D:
+	if game_over or not is_instance_valid(self) or enemies_root == null:
+		return null
+	var heart := LavaBossHeart.build(1.15)
+	heart.name = "LavaBossHeart"
+	enemies_root.add_child(heart)
+	heart.global_position = origin + Vector3(0.0, -2.6, 0.0)
+	heart.scale = Vector3.ONE * 0.35
+	heart.rotation.y = -0.5
+	heart.visible = false
+	_heart_node = heart
+	return heart
+
+
+func _absorb_boss_heart() -> void:
+	var heart := _heart_node
+	_heart_node = null
+	if grid == null or not is_instance_valid(grid):
+		return
+	var p := grid.crystal_world_position()
+	grid.empower_crystal()
+	Fx.flash(self, p, Color(0.90, 0.72, 1.0), 3.8, 0.75)
+	Fx.flash(self, p, grid._crystal_glow, 3.0, 0.65)
+	Fx.ring(self, p, Color(1.0, 0.78, 0.30), 6.8, 1.25)
+	Fx.ring(self, p, Color(0.80, 0.40, 1.0), 5.4, 1.05)
+	Fx.bolt_burst(self, p, Color(0.86, 0.55, 1.0), 4.0, 0.55)
+	Sound.play("levelup")
+	Sound.play("wave")
+	# 水晶被心脏强化：顺带回补一点焰心（生命），并给出清晰提示
+	var heal := mini(5, maxi(0, GameState.START_LIVES - GameState.lives))
+	if heal > 0:
+		GameState.lives += heal
+		GameState.lives_changed.emit(GameState.lives)
+		Fx.damage_number(self, p + Vector3(0.0, 2.4, 0.0), "水晶强化 +%d 焰心" % heal,
+			Color(0.80, 1.0, 0.82), true)
+	_play_victory_light_wave(p)
+	_purge_all_enemies()
+	Fx.damage_number(self, p + Vector3(0.0, 3.2, 0.0), "恭喜通关!",
+		Color(1.0, 0.92, 0.55), true)
+	_flash_info("恭喜通关！净化光波清除了地图上所有蚀者，熔心之主的心脏已融入终焉水晶，世界得救了")
+	_info_hold = 5.5
+	if heart != null and is_instance_valid(heart):
+		var melt := heart.create_tween()
+		melt.tween_property(heart, "scale", Vector3.ONE * 0.02, 0.45) \
+			.set_ease(Tween.EASE_IN)
+		melt.tween_callback(heart.queue_free)
+
+
+## 心脏融合时的净化光波：一记铺满全图的白金色光环从水晶向外扩散
+func _play_victory_light_wave(p: Vector3) -> void:
+	var wave := MeshInstance3D.new()
+	wave.name = "VictoryLightWave"
+	var cm := CylinderMesh.new()
+	cm.top_radius = 1.0
+	cm.bottom_radius = 1.0
+	cm.height = 0.06
+	cm.radial_segments = 48
+	wave.mesh = cm
+	var wm := StandardMaterial3D.new()
+	wm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	wm.albedo_color = Color(1.0, 0.92, 0.72, 0.72)
+	wm.emission_enabled = true
+	wm.emission = Color(1.0, 0.85, 0.55)
+	wm.emission_energy_multiplier = 1.4
+	wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	wm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	wave.material_override = wm
+	wave.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(wave)
+	wave.global_position = Vector3(p.x, grid.lava_surface_y() + 0.15, p.z)
+	var tw := wave.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(wave, "scale", Vector3(60.0, 1.0, 60.0), 0.95) \
+		.set_ease(Tween.EASE_OUT)
+	tw.tween_property(wm, "albedo_color:a", 0.0, 0.95)
+	tw.chain().tween_callback(wave.queue_free)
+	Fx.flash(self, p, Color(1.0, 0.95, 0.82), 7.0, 0.75)
+	Fx.ring(self, p, Color(1.0, 0.88, 0.50), 22.0, 1.10)
+	Fx.ring(self, p, Color(0.86, 0.60, 1.0), 32.0, 1.30)
+	Sound.play("explosion", -6.0)
+	Sound.play("wave")
+	_shake_camera(0.28, 0.65)
+
+
+## 光波清场：直接结算地图上所有残存敌人（不吃无敌 / 护盾 / 隐身），让通关演出干净收尾
+func _purge_all_enemies() -> void:
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e == null or not is_instance_valid(e) or bool(e.get("_dying")):
+			continue
+		Fx.flash(self, e.global_position + Vector3(0.0, 0.6, 0.0),
+			Color(0.98, 0.86, 1.0), 0.9, 0.30)
+		e.call("_die")
 
 
 func choose_card(id: String) -> void:
@@ -1898,7 +2194,9 @@ func choose_card(id: String) -> void:
 	Sound.play("levelup")
 	if _pending_end_after_cards:
 		_pending_end_after_cards = false
-		ui.show_end(true, MapDefs.next_id(map_id))
+		_finish_chapter()
+		return
+	_save_run()
 
 # ---------------------------------------------------------------- 地图切换
 
@@ -1915,7 +2213,7 @@ func go_to_map(id: String) -> void:
 	get_tree().change_scene_to_file(MapDefs.MAIN_SCENE)
 
 
-## 结算面板的「前往新地图」：只有存在下一张图时才跳转（局内资源从零开始，遗物保留）
+## 第十波守住后自动前往下一章（局内资源从零开始，遗物保留）
 func go_to_next_map() -> void:
 	var nid: String = MapDefs.next_id(map_id)
 	if nid == "":
@@ -1942,8 +2240,6 @@ func debug_set_wave(target: int) -> void:
 ## 清场 + 复位结算状态，再把波次设成 target - 1（开战后正好是 target）
 func _debug_prepare(target: int) -> void:
 	var wave := clampi(target, 1, 999)
-	# 超过总波数按无尽模式处理，避免 UI 显示「波次 11 / 10」这种怪状态
-	endless = wave > Waves.TOTAL
 	wave_active = false
 	GameState.wave_active = false
 	_pending_unlock_msg = ""
@@ -2045,6 +2341,7 @@ func _on_lives_changed(v: int) -> void:
 		GameState.running = false
 		GameState.best_wave = maxi(GameState.best_wave, GameState.wave)
 		GameState.save_best()
+		GameState.clear_run_save()
 		ui.show_end(false)
 
 # ---------------------------------------------------------------- 主循环
@@ -2073,6 +2370,10 @@ func _process(delta: float) -> void:
 
 	_tick_soak(real_delta)
 
+	if _heart_node != null and is_instance_valid(_heart_node):
+		_heart_t += delta
+		LavaBossHeart.animate(_heart_node, _heart_t)
+
 	if wave_active and not game_over:
 		if spawn_queue.size() > 0:
 			spawn_timer -= delta
@@ -2084,7 +2385,8 @@ func _process(delta: float) -> void:
 					_spawn_next()
 					spawn_timer = Waves.interval(GameState.wave)
 		else:
-			if get_tree().get_nodes_in_group("enemies").size() == 0:
+			# 第三关 boss 的沉没 / 心脏过场期间先别结算波次，等演出放完
+			if not _finale_active and get_tree().get_nodes_in_group("enemies").size() == 0:
 				_end_wave()
 
 	_update_info()

@@ -5,6 +5,97 @@
 
 ---
 
+## 2026-12-25（六）熔心之主「先手抓岸 → 再出身体」两段登场，终章击杀后直出恭喜通关
+
+**反馈**：「boss出场是先手先出来抓住陆地，然后出来，并且打完boss不应该有遗物选择，而是直接恭喜通关」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `scripts/LavaBossModel.gd` | 新增 `set_hands_only(root, hands_only)` 与 `_set_meshes_visible_except()` | 登场第一段只显示两只石拳的 28 个网格，躯干 / 头骨 / 手臂其余段全部隐藏；第二段恢复全身 |
+| `scripts/Enemy.gd` | `_animate_lava_boss_emerge()` 拆成两段（0~48% 双拳，48%~100% 躯干）；新增 `_place_lava_boss_hands()` | 登场前把双拳预置到**湖心岩浆里**（局部 x=±1.45·s，而非岸地休息位 ±3.235·s）；第一段 0~42% 在湖心垂直抬出岩浆面（峰值全局 y≈2.30，高于熔岩面 0.87），42~74% 悬在上方横移到两岸正上方，74~100% 加速下砸扣住岸地；随后躯干升起，`hand.position.y = -_body.position.y` 把手掌钉在岸地不动 |
+| `scripts/Enemy.gd` | `_init_enemy()` 增加 `_hands_grabbed` / `_body_breakout` 状态并初始化只显双拳 | 配合两段演出，完成前一直不可锁定 |
+| `scripts/Main.gd` | 熔心之主 `emerge` 1.9 → **2.2**；`_play_boss_eruption()` 加第 4 柱（约 1.05s 湖心二次喷发），侧柱对齐双拳破浆的湖面坐标 | 前 3 柱顶出双拳抓岸，第 4 柱正好配合躯干破浆 |
+| `scripts/Main.gd` | `_end_wave()` 第十波遗物分支加 `MapDefs.next_id(map_id) != ""` | 前两章第十波仍选完遗物自动切章；终章打完熔心之主不再弹三选一，心脏融合 + 光波清场后直接弹「恭喜通关 · 黎明降临」 |
+
+**踩坑**
+
+- `_set_meshes_visible_except()` 第一版按「从网格沿父链回溯、到 `node` 为止」判断是否在手部子树内，递归到 `hand` 节点本身时循环在 `cur == node` 就退出，永远检查不到 `keep.has(hand)`，结果连两只石拳也一起被隐藏了。改成向下递归时传 `in_keep` 标志（`in_keep or keep.has(node)`），在遍历 `hand` 的子网格时直接继承 `true`。
+- 手掌钉岸要补偿的是 `_body.position.y`（相对 boss 的位移），不是 `global_position.y`：boss 格的世界 y 本身约 0.8（岸地高度），所以第二段手掌 global y 应稳定在 `boss.global_position.y` 而不是 0。
+
+**验证**（Godot 4.7.2）
+
+- 无头两段登场探针：`T_HANDS torso_visible=0 hand_meshes_visible=56`（两只手共 56 个网格全显、躯干 0）→ `T_BODY torso_visible=56 hand_meshes_visible=56 hand_y=0.8`（与 boss 岸地 y 一致，躯干上升时手掌不动）；双拳从湖心局部 x=4.93 的岩浆里破浆（不在岸地），抬升至全局 y≈2.30（高于熔岩面 0.87），再横移到岸上休息位 x≈11.0 并拍下至 y=0.80；`LAVA_HANDS RESULT: PASS`。
+- `T_WIN cards_visible=false end_visible=true title=恭喜通关 · 黎明降临 enemies=0 empowered=true`；`E RESULT: PASS [truetruetruetruetrue]`。
+- 非无头预览确认第一阶段画面只有两只石拳从岩浆中伸出，无多余身体部件；`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-25（五）熔心之主登场 / 二阶段 / 死亡收手 / 心脏光波清场的四项修正
+
+**反馈**：「第三关 boss 应该随着巨大的火山喷发从岩浆里出来，死亡时手也得动，不然穿模了，进入第二阶段时，应该直接结束可被攻击状态，心脏融合进入水晶时，爆发一道光波直接清楚地图上所有怪，然后提醒恭喜通关」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `scripts/Main.gd` | `_spawn_next()` 给熔心之主传 `emerge=1.9`；新增 `_play_boss_eruption()` | 登场时三柱错峰 `LavaEruption.setup_wave`（主柱 1.35 倍）+ 大冲击环 / 爆闪 / 飘字 / 镜头震动，首领随火柱破浆升起 |
+| `scripts/Enemy.gd` | `_animate_lava_boss_emerge()`、`_init_enemy()` / `_tick_lava_boss()` 配合 | 破浆期间身体沉在湖面下并隐藏，1.9 秒内 ease-out 顶出，期间不可锁定、不召唤；完成后才显示血条与标记 |
+| `scripts/LavaBossModel.gd` | 抽出 `_drive_arm()`；新增 `pose_arm_retract()` / `retract_arms()` | 复用两骨 IK，把撑在两岸石台上的石拳收回到湖面上方并曲臂 |
+| `scripts/Enemy.gd` | `_sink_into_lava()` 先 `tween_method(_retract_arms_on_sink, 0→1)` 再延迟 0.70s 下沉 | 拳头离开岸地后身体才下沉，避免石拳穿透岩石地形 |
+| `scripts/Enemy.gd` | `_on_half_hp()` 熔心之主分支补 `_volcano_stunned=false` / `_volcano_stun_timer=0` / `_volcano_kills=0` | 半血进入二阶段立即结束眩晕可攻击窗口、恢复无敌，并同步标记与飘字「二阶段 · 恢复无敌!」 |
+| `scripts/Main.gd` | `_absorb_boss_heart()` 调 `_play_victory_light_wave()` + `_purge_all_enemies()` | 心脏融合时白金光环铺满全图，直接结算所有残存敌人（不吃无敌/护盾/隐身），弹出「恭喜通关!」飘字与提示 |
+| `scripts/GameUI.gd` | `show_end(true)` 标题 | 改为「恭喜通关 · 黎明降临」 |
+
+**踩坑**
+
+- 死亡收手不能只靠整体下沉：石拳静止时压在湖南侧岸地（y=0、x≈±3.235*s），直接把 boss 往下移会让拳头从岸地岩石里穿过去；必须先按 IK 收臂再开始下沉。
+- `_die()` 已调用 `_cancel_lava_throws()` → `clear_throws()` 把双臂复位到静止姿势，所以收臂补间从该姿势起算正好衔接；`_dying` 期间 `_animate_lava_boss()` 不再运行，不会覆盖收臂姿态。
+- 光波清场用 `e.call("_die")` 而不是 `take_damage(1e9)`：后者会吃 `is_lava_boss_immune()` / 护盾 / 隐身判定，直接 `_die()` 才能保证无条件净化；循环前先查 `_dying`，防止「连锁爆破」把同一只怪结算两次。
+
+**验证**（Godot 4.7.2 无头综合探针 + 回归）
+
+- `T_EMERGE erupt_nodes=1 body_visible=false emerge_left=2.0 immune=true` → `T_EMERGED body_visible=true`。
+- `T_PHASE2 stunned=false immune=true enraged=true status=二阶段 · 能量 0/12`。
+- `T_SINK` 石拳 x 从 11.02 收到 6.48，boss y 0.80 → −0.04（持续下沉中）。
+- `T_FINALE enemies_left=0 empowered=true info_hold=4.0 cards_visible=true`；`V RESULT: PASS [truetruetruetruetrue]`。
+- `smoke_test.tscn` → PASS；临时探针已清理。
+
+---
+
+## 2026-12-25（四）终章 boss 死亡演出：缓慢沉入岩浆 → 3D 心脏升起 → 融合强化水晶
+
+**反馈**：「第三关 boss 死亡后应该慢慢的沉入岩浆，然后 boss 的心脏从底下出来最终强化水晶，并且拯救世界；心脏如图所示，改成 3d 模型，不能与图完全一样，结合第三关 boss 的模型做」。
+
+**设计**：心脏不照搬像素图，而是用 `LavaBossModel` 的造型语言重新组合 —— 紫晶双瓣与淡紫高光、黑曜石背甲与棱刺、铜金弯角和爪箍、Y 形熔岩裂缝与炽热核心、两侧小晶刺与尖底晶柱；既保留参考图的「双角紫心 + 红核 + 侧刺 + 底尖」，又和第三关骷髅熔心之主是一套东西。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `scripts/LavaBossHeart.gd`（新增） | `build(s)` / `animate(root, t)` | 程序化 3D 心脏：低面数紫晶心体、黑曜石暗边、铜角金箍、熔岩裂纹 + 核心紫红光、点光源脉动 |
+| `scripts/Enemy.gd` | `_die()` 分派到 `_sink_into_lava()` | 熔心之主不再 0.18s 缩没：2.55s 缓缓下沉并微倾，沿途翻岩浆泡，结束后才 `queue_free`；开场通知 Main 启动心脏过场 |
+| `scripts/Main.gd` | 新增 `play_lava_boss_heart_finale()` / `_spawn_boss_heart()` / `_absorb_boss_heart()`；`_finale_active` | 2.05s 后心脏破浆升起 → 划弧飞向基地水晶 → 融合：多层紫金光环 + 水晶强化 + 回补最多 5 点焰心；过场期间暂停波次结算，结束后才走第 10 波遗物 / 通关流程 |
+| `scripts/GameGrid.gd` | 新增 `_home_light`、`crystal_world_position()`、`empower_crystal()` | 水晶簇放大 1.28/1.38/1.28、光环与点光源转紫金并提亮，给「强化水晶」明确的视觉落地 |
+| `scripts/GameUI.gd` | `show_end(true)` 文案 | 通关结算点明熔心之主心脏与水晶融合、世界得救 |
+| `README.md` | 结局、切图说明与文件树 | 同步终章演出与新增脚本 |
+
+**踩坑**
+
+- Godot 4.7 的 `Tween` 没有 `tween_callable()`，要用 `tween_callback(Callable)`。
+- 补间链里不能先 `tween_callback(_spawn_boss_heart)` 再 `tween_property(_heart_node, ...)`：链条构造时 `_heart_node` 还是 `null`（回调要到运行时才执行），属性会被整个跳过。改成先建好心脏、藏在湖面下（`visible = false`），再构造绑定该节点的补间链，2.05s 时显示并播放破浆特效。
+- boss 一死就从 `"enemies"` 组移除，`Main._process` 会立刻判定波次结束、弹出遗物并可能切章；用 `_finale_active` 挡住 `_end_wave()`，过场末尾再放行，避免演出和结算抢拍。
+- `Fx.bolt_burst()` 的第 4/5 个参数是 `size` / `duration`，不是 `count` / `radius`；按 4.0 / 0.55 调到与水晶尺寸相称。
+
+**验证**（Godot 4.7.2）
+
+- `--headless --import`：全局类 `LavaBossHeart` 注册成功，无脚本解析报错。
+- 临时无头过场场景（火山图第 10 波 spawn 熔心之主后 `_die()`）：`T0 final_active=false` → 下沉位移 −4.0 → 心脏可见 → `crystal_empowered=true` → `_finale_active=false` 且第 10 波遗物面板弹出；`FINALE RESULT: PASS`。
+- 非无头对照预览：心脏与骷髅熔心之主并排渲染，确认紫晶双瓣、双角、熔火核心、黑曜石背甲与侧刺清晰可读；`smoke_test.tscn` → PASS。临时探针文件已清理。
+
+---
+
 ## 2026-12-24（五）难度回补：波次斜率 0.35 → 0.36、霜渊 / 炎龙 `hp_mul` 1.15/1.30 → 1.40/1.76
 
 **反馈**：「有点太简单了，而且强化卡是可以在后续地图生效的，后续地图的怪应得到一定的加强」。
@@ -165,6 +256,77 @@
 - 矿工：L1/L2/L3 采矿 4 / 7 / 10 金（0.8 / 1.4 / 2.0 金/s）；富矿脉 L3 14 金、赏金猎手 L3 赏金 10 金/杀、爆破采矿 L3 7 金。
 - `smoke_test` → `PASS`（`mutation_kinds = 7`、`mutation_ok = true`）；`--headless --quit` 启动无脚本错误。
 - 临时探针用完已删；本次未在实机跑完整 10 波，数值口径以探针 + 伤害公式为准。
+
+---
+
+## 2026-12-25（五）删除无尽模式、第十波选完遗物自动切章、退出保存与继续游戏
+
+**需求**：「无尽模式删除，然后打完第十波，选完遗物自动前往下一章地图，加一个游戏退出可以保存的功能」。
+
+**做法**
+
+- **删除无尽模式**：
+  - `scripts/Main.gd`：删掉 `endless` 变量与 `continue_endless()`；`_on_wave_cleared()` 第 10 波不再判断
+    `not endless`；`_debug_prepare()` 不再设置 `endless`（`--soak` 压测仍可从第 20 波连续开波，仅测试用）。
+  - `scripts/GameUI.gd`：删掉「继续无尽模式」按钮 `end_btn2`、`_on_endless()`、`_on_end_next()` 与
+    `end_btn_next`（第十波不再手动点「前往」）；HUD 去掉「无尽 波次 N」分支；结算面板只剩「重新开始」；
+    顶部/底部操作表和世界观里的「余潮 / 无尽」同步更新到 `README.md`。
+- **第十波自动切章**：
+  - `Main._finish_chapter()`：`MapDefs.next_id(map_id)` 非空就直接 `go_to_next_map()`（遗物仍由
+    `GameState.carry_relics()` 带走）；最后一章（炎龙）才 `GameState.clear_run_save()` 并弹通关结算。
+  - `Main.choose_card()` 在 `_pending_end_after_cards` 为真时调用 `_finish_chapter()`，即**先弹完遗物三选一、
+    选完那一张再自动切图**，不会吞掉第 10 波最后一次遗物。
+- **退出保存 / 断点续玩**：
+  - `scripts/GameState.gd`：新增 `write_run_save()` / `read_run_save()` / `has_saved_run()` /
+    `clear_run_save()` 与 `pending_run_restore`，在 `user://save.cfg` 里新增 `[run]` 段（沿用
+    `_patch_save()` 的「先读再改再写」，不冲掉 `best_wave` 与画质）；局内进度不进 `reset()`。
+  - `scripts/Main.gd`：`_save_run()` 把地图 / 波次 / 金币 / 生命 / buffs / taken_cards / 塔列表
+    （kind、cell、level、value、priority、mutation）/ ice_opened 写成快照；战斗中退出时保存波次回退 1，
+    避免跳过正在打的那一波。开局、每波结束、选完遗物、切到下一章后都会写快照。
+    `_notification()` 在 `NOTIFICATION_WM_CLOSE_REQUEST` 时存盘；暂停面板「保存并返回主界面」调
+    `save_and_return_title()`（存完回标题页，不关游戏；关窗才存盘并退出到桌面）。
+    `_apply_run_restore()` 从快照还原（buff 合并到默认值之上，兼容旧存档；塔按布防台逐座重建并升级 / 变异）。
+    战败与全通清空存档。
+  - `scripts/GameUI.gd`：暂停面板新增「保存并返回主界面」按钮（面板加高到 ±235）；`_on_restart()` 清存档。
+  - `scripts/TitleUI.gd`：菜单改为动态生成，有存档时第一项多出「继续游戏」；「开始游戏」清存档并固定
+    从裂谷开局；「继续游戏」把快照交给 `Main._ready()` 还原。
+
+**验证**（Godot 4.7.2 无头）
+
+- 端到端临时脚本（用完即删）：无存档时标题菜单 3 项；开局立即写入快照；跳到第 10 波清场后正常弹
+  3 张遗物卡，`choose_card()` 后自动进入霜渊、遗物生效、存档地图同步为 `frost`；
+  带塔快照在标题页显示 4 项菜单，「继续游戏」准确还原地图 / 波次 / 金币 / 生命 / buff / 塔与冰面状态。
+- 默认启动、`--map=frost`、`--map=volcano`、`--soak=10` 均无报错；`smoke_test.tscn` →
+  `SMOKE RESULT = PASS`；`read_lints` 0 诊断。
+
+**踩的坑**
+
+- `Main.gd` 原本已有 `_notification()`（失焦降帧率），新加关窗存档不能另写一个同名函数，必须合并进
+  同一个 `match what`；否则整个脚本 `Parse Error: Function "_notification" has the same name as a previously declared function`。
+- `ConfigFile.erase_section()` 在存档还没有 `[run]` 段时会报 `Cannot erase nonexistent section "run"`，
+  先 `has_section()` 再删。
+- 还原 buff 时不要用存档字典整体替换默认 `GameState.buffs`，旧存档 / 缺字段会让 UI 读
+  `buffs["rate"]` 报错；改成逐键合并到默认字典上。
+- 测试脚本在 `SceneTree.root` 仍设置子节点时直接 `add_child()` 会失败，需 `add_child.call_deferred()`；
+  无头长跑脚本要加 `--quit-after` 兜底退出，否则断言失败时进程会一直挂着。
+
+---
+
+## 2026-12-25（五）制作竖版游戏宣传海报 `poster.png`
+
+**需求**：「做一份宣传我们游戏的海报」。
+
+**做法**
+
+- ImageGen 生成无文字主视觉（2:3 竖版，2K → 1664×2496）：中央是和游戏内同款的发光水晶圣所，
+  周围布置六棱防御塔与来袭怪群，背景融合裂谷暮色 / 霜渊冰窟 / 炎龙熔岩三种战场氛围，
+  上下预留暗区；中间文件 `_tmp_poster/poster_art.png` 用完即删。
+- Pillow + 微软雅黑合成文字（不让图像模型生成中文，避免字形错乱）：顶部「像素风 2.5D 固定路线塔防」、
+  主标题「终焉水晶 / LAST CRYSTAL」、口号「十波围城 · 守住最后一枚水晶」；底部两行卖点
+  「七系防御塔 · 满级三选一变异 · 元素联动」「裂谷 / 霜渊 / 炎龙 三张战场 · 十波蚀潮 · 遗物跨关保留」
+  与「立即开局 · 从裂谷打起」按钮。顶部/底部各加一层纵向暗色渐变保证可读性（底部起始 alpha 120 → 242，
+  避免压不住明亮的石基座）；标题文字带暗色描边。
+- 成品 `poster.png`：1664×2496（2:3），约 3.4 MB；逐张目检无文字溢出 / 重叠 / 水印。
 
 ---
 

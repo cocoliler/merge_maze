@@ -16,7 +16,8 @@ const BG_STYLES := [
 	{"id": "frost", "name": "霜渊 · 冰窟", "path": "res://textures/title/title_frost.png"},
 	{"id": "volcano", "name": "炎龙 · 熔心", "path": "res://textures/title/title_volcano.png"},
 ]
-const MENU_ITEMS := ["开始游戏", "操作说明", "退出游戏"]
+## 有没有局内进度存档决定首页是否多出「继续游戏」第一项
+var menu_items: Array[String] = []
 
 var bg: TextureRect
 var bg_idx: int = 0
@@ -46,6 +47,12 @@ func _ready() -> void:
 		call_deferred("_start_game")
 		return
 
+	menu_items = []
+	if GameState.has_saved_run():
+		menu_items.append("继续游戏")
+	menu_items.append("开始游戏")
+	menu_items.append("操作说明")
+	menu_items.append("退出游戏")
 	_build()
 	_select_bg(0)
 	_refresh_menu()
@@ -165,7 +172,7 @@ func _build() -> void:
 	menu.add_theme_constant_override("separation", 16)
 	add_child(menu)
 
-	for label_text in MENU_ITEMS:
+	for label_text in menu_items:
 		var b := Button.new()
 		b.text = label_text
 		b.custom_minimum_size = Vector2(420, 64)
@@ -294,7 +301,7 @@ func _refresh_menu() -> void:
 		b.add_theme_stylebox_override("normal", style)
 		b.add_theme_stylebox_override("hover", _menu_hover if i != menu_idx else style)
 		b.add_theme_stylebox_override("pressed", style)
-		var txt := ("▸ " if i == menu_idx else "  ") + str(MENU_ITEMS[i])
+		var txt := ("▸ " if i == menu_idx else "  ") + menu_items[i]
 		b.text = txt
 
 
@@ -314,12 +321,16 @@ func _shift_bg(step: int) -> void:
 func _on_menu_pressed(idx: int) -> void:
 	menu_idx = idx
 	_refresh_menu()
-	match idx:
-		0:
+	if idx < 0 or idx >= menu_items.size():
+		return
+	match menu_items[idx]:
+		"继续游戏":
+			_continue_game()
+		"开始游戏":
 			_start_game()
-		1:
+		"操作说明":
 			help_root.visible = true
-		2:
+		"退出游戏":
 			get_tree().quit()
 
 
@@ -350,8 +361,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## 唯一开局入口：固定第一关，绝不读 bg_idx
+## 断点续玩入口：把存好的局内快照交给 Main._ready() 还原（含地图、波次、塔与遗物）
+func _continue_game() -> void:
+	var snap := GameState.read_run_save()
+	if snap.is_empty():
+		_start_game()
+		return
+	GameState.pending_run_restore = snap
+	MapDefs.pending_id = str(snap.get("map_id", MapDefs.DEFAULT_ID))
+	get_tree().change_scene_to_file(MapDefs.MAIN_SCENE)
+
+
+## 新开一局：清掉旧存档，固定从第一关 MapDefs.DEFAULT_ID（裂谷）打起
 func _start_game() -> void:
+	GameState.clear_run_save()
 	GameState.carried_buffs.clear()
 	GameState.carried_cards.clear()
 	MapDefs.pending_id = MapDefs.DEFAULT_ID

@@ -219,6 +219,9 @@ var _fw_timer: float = 0.0
 ## 由 Main 在「从湖里刷出火翼蝠魔」时传入；普通出怪点刷出来的默认 0。
 var _emerge_total: float = 0.0
 var _emerge_left: float = 0.0
+var _hands_broke_lava: bool = false     # 熔心之主登场：双拳已破浆抬出湖面
+var _hands_grabbed: bool = false        # 熔心之主登场：双拳已拍上两岸
+var _body_breakout: bool = false        # 熔心之主登场：躯干已开始顶出湖面
 
 # ---------------------------------------------------------------- 生成
 
@@ -287,6 +290,9 @@ func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scal
 	_fw_timer = float(EnemyData.FIREWALL_FIRST) if k == Kind.FIREBAT else 0.0
 	_emerge_total = maxf(emerge, 0.0)
 	_emerge_left = _emerge_total
+	_hands_broke_lava = false
+	_hands_grabbed = false
+	_body_breakout = false
 	_cloaked = false
 	_cloak_timer = 0.0
 	_dot_dps = 0.0
@@ -343,15 +349,22 @@ func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scal
 	_build(d)
 	if k == Kind.VOLCANO_BOSS:
 		_update_lava_boss_marker()
+		if _emerge_total > 0.0 and _lava_model != null:
+			# 登场先只放双拳出湖，躯干 / 头骨等身体顶出阶段才现身；
+			# 双拳先从湖心岩浆里伸出（不是从岸地/地里钻出），再移到两岸拍下
+			LavaBossModel.set_hands_only(_lava_model, true)
+			_place_lava_boss_hands(Vector3(1.45, 0.0, 0.85))
 	# 破浆而出：先整只沉到熔岩湖面以下（湖面不透明，玩家只看到翻涌的岩浆），
 	# 血条也先藏起来 —— 不然一道血条悬在湖面上，等于提前把「它要从这出来」漏给玩家。
 	if _emerge_total > 0.0:
-		_body.position.y = -_body_h - 0.15
+		_body.position.y = -_body_h - (0.85 if k == Kind.VOLCANO_BOSS else 0.15)
 		# 熔岩面是半透明发光材质、不挡渲染：只靠「沉下去」藏不住，必须显式隐藏。
-		# 等身体升到湖面以上一段时间（见飞行分支的 k > 0.35）再露头。
+		# 等身体升到湖面以上一段时间（见飞行 / 熔心之主破浆分支）再露头。
 		_body.visible = false
 		if _bar_root != null:
 			_bar_root.visible = false
+		if k == Kind.VOLCANO_BOSS and _marker_root != null:
+			_marker_root.visible = false
 	if cloak:
 		_cloaked = true
 		_apply_cloak_visual()
@@ -555,6 +568,9 @@ func _clear_lava_status() -> void:
 
 
 func _tick_lava_boss(delta: float) -> void:
+	# 破浆演出期间不召唤，先把整湖喷发让给玩家看清楚
+	if _emerge_left > 0.0:
+		return
 	# 半血事件：第一次掉到 50% 以下时进入二阶段（眩晕中也能触发，但掷岩浆从恢复行动后开始计时）
 	if not _summoned and hp <= max_hp * float(EnemyData.SUMMON_HP_RATIO):
 		_summoned = true
@@ -776,6 +792,133 @@ func _update_lava_boss_marker() -> void:
 	var text := lava_boss_status_text()
 	if _marker_label.text != text:
 		_marker_label.text = text
+
+
+## 把双拳摆到 Center 局部坐标下的指定位置（按 s 归一化、左右镜像）；
+## 登场前用它把双拳预置到湖心岩浆里，保证「从岩浆里伸出来」而不是从岸地钻出。
+func _place_lava_boss_hands(norm_pos: Vector3) -> void:
+	if _lava_model == null or not is_instance_valid(_lava_model):
+		return
+	var s := float(DATA[kind]["size"])
+	var arms: Dictionary = _lava_model.get_meta("arms", {})
+	for side in arms.keys():
+		var arm = arms.get(side, null)
+		if arm == null or not (arm["hand"] is Node3D):
+			continue
+		var sx := float(arm["sx"])
+		var h := arm["hand"] as Node3D
+		h.position = Vector3(norm_pos.x * s * sx, norm_pos.y * s, norm_pos.z * s)
+
+
+## 熔心之主随整湖火山喷发破浆而出，分两段演：
+##   0 ~ 48%：只露出两只石拳，从湖心岩浆里垂直伸出、抬到湖面上方，再移向两侧岸地
+##            上方并猛拍扣住陆地「抓住岸」；
+##   48% ~ 100%：石拳钉在岸上不动，躯干与骷髅头从湖面下缓缓顶出。
+## 期间 _emerge_left > 0 让它不可被选中 / 攻击（见 is_untargetable）。
+func _animate_lava_boss_emerge(delta: float) -> void:
+	if _emerge_left <= 0.0:
+		return
+	_emerge_left = maxf(_emerge_left - delta, 0.0)
+	var k := 1.0 - _emerge_left / maxf(_emerge_total, 0.001)
+	var submerged_y := -_body_h - 0.85
+	var parent := get_parent()
+	if k < 0.48:
+		# 第一段：双拳从湖心岩浆里伸出 → 抬到湖面上方 → 移向两岸上方 → 猛拍扣住岸地
+		if _body != null and is_instance_valid(_body):
+			_body.visible = true
+			var hk := clampf(k / 0.48, 0.0, 1.0)
+			var s := float(DATA[kind]["size"])
+			var lift_y := 0.0
+			var move_t := 0.0
+			if hk < 0.42:
+				# 0 ~ 0.42：双拳在湖心位置垂直抬出岩浆面，整只石拳完全露头
+				var u := hk / 0.42
+				lift_y = lerpf(submerged_y, 1.10, 1.0 - pow(1.0 - u, 2.0))
+			elif hk < 0.74:
+				# 0.42 ~ 0.74：悬在湖面上方，把双拳移向两侧岸地正上方
+				var u := (hk - 0.42) / 0.32
+				lift_y = lerpf(1.10, 1.50, u)
+				move_t = u * u * (3.0 - 2.0 * u)
+			else:
+				# 0.74 ~ 1.0：加速下砸，掌心拍上岸地抓地
+				var u := (hk - 0.74) / 0.26
+				lift_y = lerpf(1.50, 0.0, u * u)
+				move_t = 1.0
+			_body.position.y = lift_y
+			var reach := 1.0 - clampf((hk - 0.72) / 0.28, 0.0, 1.0)
+			if _lava_model != null and is_instance_valid(_lava_model):
+				var lava_p := Vector3(1.45 * s, 0.0, 0.85 * s)
+				var rest_p := Vector3(3.235 * s, 0.0, 2.338 * s)
+				var arms: Dictionary = _lava_model.get_meta("arms", {})
+				for side in arms.keys():
+					var arm = arms.get(side, null)
+					if arm == null or not (arm["hand"] is Node3D):
+						continue
+					var h := arm["hand"] as Node3D
+					var sx := float(arm["sx"])
+					var from_p := Vector3(lava_p.x * sx, 0.0, lava_p.z)
+					var to_p := Vector3(rest_p.x * sx, 0.0, rest_p.z)
+					h.position = from_p.lerp(to_p, move_t)
+					h.rotation.x = -0.34 * reach
+			if not _hands_broke_lava and lift_y > 0.10:
+				_hands_broke_lava = true
+				if _lava_model != null and is_instance_valid(_lava_model) and parent != null:
+					for side2 in [1, -1]:
+						var h2 := LavaBossModel.get_hand(_lava_model, side2)
+						if h2 != null:
+							Fx.ring(parent, h2.global_position,
+								Color(1.0, 0.52, 0.10), 2.0, 0.50)
+							Fx.flash(parent, h2.global_position + Vector3(0.0, 0.3, 0.0),
+								Color(1.0, 0.40, 0.08), 1.2, 0.32)
+					Sound.play("explosion", -8.0)
+	if not _hands_grabbed and k >= 0.48:
+		_hands_grabbed = true
+		if _lava_model != null and is_instance_valid(_lava_model):
+			for side in [1, -1]:
+				var h := LavaBossModel.get_hand(_lava_model, side)
+				if h != null:
+					h.position.y = 0.0
+					h.rotation.x = 0.0
+					if parent != null:
+						var hp := h.global_position
+						Fx.ring(parent, hp + Vector3(0.0, 0.12, 0.0),
+							Color(1.0, 0.52, 0.12), 1.8, 0.45)
+						Fx.flash(parent, hp + Vector3(0.0, 0.25, 0.0),
+							Color(1.0, 0.40, 0.08), 1.1, 0.30)
+			Sound.play("hit", -5.0)
+	if k >= 0.48:
+		# 第二段：放开全身显示，躯干顶出湖面；手掌抵消身体位移，始终钉在岸上
+		if not _body_breakout:
+			_body_breakout = true
+			if _lava_model != null and is_instance_valid(_lava_model):
+				LavaBossModel.set_hands_only(_lava_model, false)
+		if _body != null and is_instance_valid(_body):
+			var bk := clampf((k - 0.48) / 0.52, 0.0, 1.0)
+			_body.position.y = lerpf(submerged_y, 0.0, 1.0 - pow(1.0 - bk, 2.0))
+			if _lava_model != null and is_instance_valid(_lava_model):
+				for side in [1, -1]:
+					var h2 := LavaBossModel.get_hand(_lava_model, side)
+					if h2 != null:
+						h2.position.y = -_body.position.y
+	if _emerge_left <= 0.0:
+		if _body != null and is_instance_valid(_body):
+			_body.position.y = 0.0
+			_body.visible = true
+		if _lava_model != null and is_instance_valid(_lava_model):
+			LavaBossModel.set_hands_only(_lava_model, false)
+			for side in [1, -1]:
+				var h3 := LavaBossModel.get_hand(_lava_model, side)
+				if h3 != null:
+					h3.position.y = 0.0
+					h3.rotation.x = 0.0
+		if _bar_root != null:
+			_bar_root.visible = true
+		if _marker_root != null:
+			_marker_root.visible = true
+		if parent != null:
+			Fx.ring(parent, global_position, Color(1.0, 0.45, 0.10), 4.8, 0.75)
+			Fx.flash(parent, global_position + Vector3(0.0, 0.6, 0.0),
+				Color(1.0, 0.50, 0.12), 2.8, 0.50)
 
 
 ## 熔心之主的动画：头骨轻微起伏、眼窝/宝石/熔岩纹脉动；双手撑在岸上不动，
@@ -1173,23 +1316,27 @@ func _on_half_hp() -> void:
 		Sound.play("wave")
 		_summon_guards(int(EnemyData.PINE_SUMMON), Kind.FROSTLING)
 	elif kind == Kind.VOLCANO_BOSS:
-		# 熔心之主半血「二阶段」：先挣脱身上所有异常状态，召唤物血量 / 速度强化，
-		# 并立刻掷出第一团岩浆，之后才进入周期冷却
+		# 熔心之主半血「二阶段」：立刻结束眩晕可攻击窗口并恢复无敌，
+		# 挣脱身上所有异常状态，召唤物血量 / 速度强化，同时当场掷出第一团岩浆
 		_enraged = true
+		_volcano_stunned = false
+		_volcano_stun_timer = 0.0
+		_volcano_kills = 0
 		_clear_lava_status()
 		_volcano_erupt_timer = float(EnemyData.LAVA_BOSS_ERUPT_INTERVAL)
 		_update_tint()
+		_update_lava_boss_marker()
 		Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.6, 0.0), Color(1.0, 0.25, 0.08), 3.0, 0.55)
 		Fx.ring(parent, global_position, Color(1.0, 0.35, 0.10), 4.6, 0.8)
 		Fx.ring(parent, global_position, Color(1.0, 0.78, 0.30), 2.8, 0.5)
 		Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 1.0, 0.0),
-			"二阶段 · 岩浆来袭!", Color(1.0, 0.45, 0.15), true)
+			"二阶段 · 恢复无敌!", Color(1.0, 0.45, 0.15), true)
 		Sound.play("wave")
 		# 立即出手：不等 2.5 秒的首次延迟，进入二阶段当场就抓岩浆团砸塔
 		_lava_boss_eruption()
 		var main := get_tree().get_first_node_in_group("main")
 		if main != null and main.has_method("flash_info"):
-			main.call("flash_info", "熔心之主进入二阶段！它挣脱了所有异常状态并立刻掷出岩浆，召唤物血量与速度强化 —— 红圈预警的塔会被岩浆吞没！")
+			main.call("flash_info", "熔心之主进入二阶段！眩晕窗口当场结束、立刻恢复无敌，并挣脱所有异常状态掷出岩浆；召唤物血量与速度强化 —— 红圈预警的塔会被岩浆吞没！")
 	else:
 		Fx.ring(parent, global_position, Color(1.0, 0.55, 0.25), 2.6, 0.5)
 		Fx.damage_number(parent, global_position + Vector3(0.0, 1.8, 0.0), "集结", Color(1.0, 0.72, 0.35), false)
@@ -1700,6 +1847,7 @@ func _process(delta: float) -> void:
 		_animate_boss_marker(delta)
 		_animate_wake(delta)
 		if kind == Kind.VOLCANO_BOSS:
+			_animate_lava_boss_emerge(delta)
 			_animate_lava_boss(delta)
 	if not GameState.running or _dying:
 		return
@@ -2744,10 +2892,54 @@ func _die() -> void:
 	var blast := float(GameState.buffs.get("death_blast", 0.0))
 	if blast > 0.0:
 		_death_blast(blast)
+	if kind == Kind.VOLCANO_BOSS:
+		_sink_into_lava()
+		return
 	var tw := create_tween()
 	tw.tween_property(self, "scale", Vector3(0.02, 0.02, 0.02), 0.18)
 	tw.parallel().tween_property(self, "position:y", position.y + 0.5, 0.18)
 	tw.tween_callback(queue_free)
+
+
+## 熔心之主死亡：不弹掉，而是缓缓沉进熔岩湖（约 2.5 秒），
+## 同时通知 Main 接手「心脏从湖底升起 → 飞向水晶 → 强化水晶拯救世界」的通关演出。
+func _sink_into_lava() -> void:
+	var parent_node := get_parent()
+	var origin := global_position
+	# 模型整体向 +X 偏 0.30*size 才对齐熔岩湖中轴（见 LavaBossModel），心脏也从湖心升起
+	var lake_center := origin + Vector3(0.30 * float(DATA[kind]["size"]), 0.0, 0.0)
+	var main := get_tree().get_first_node_in_group("main")
+	if main != null and main.has_method("play_lava_boss_heart_finale"):
+		main.call("play_lava_boss_heart_finale", lake_center)
+	if parent_node != null:
+		Fx.flash(parent_node, origin + Vector3(0.0, 0.5, 0.0), Color(1.0, 0.42, 0.08), 2.8, 0.85)
+		Fx.ring(parent_node, origin, Color(1.0, 0.36, 0.06), 3.4, 0.95)
+		Fx.ring(parent_node, origin, Color(0.85, 0.20, 0.04), 2.2, 0.70)
+	Sound.play("explosion")
+	# 下沉全过程持续翻岩浆泡，强调是「沉进熔岩」而不是凭空消失
+	var bubbles := create_tween()
+	bubbles.set_loops(5)
+	bubbles.tween_callback(func() -> void:
+		if parent_node != null and is_instance_valid(parent_node):
+			Fx.ring(parent_node, origin + Vector3(randf_range(-0.8, 0.8), 0.05, randf_range(-0.8, 0.8)),
+				Color(1.0, 0.50, 0.10), randf_range(0.8, 1.5), 0.45)
+			Fx.flash(parent_node, origin + Vector3(randf_range(-0.6, 0.6), 0.2, randf_range(-0.6, 0.6)),
+				Color(1.0, 0.38, 0.06), 0.55, 0.30)
+	)
+	bubbles.tween_interval(0.50)
+	# 先把撑在两岸石台上的石拳收进湖面上方，再让身体下沉，避免拳头穿进岸地岩石
+	var arms := create_tween()
+	arms.tween_method(_retract_arms_on_sink, 0.0, 1.0, 0.85).set_ease(Tween.EASE_IN_OUT)
+	var sink := create_tween()
+	sink.tween_interval(0.70)
+	sink.tween_property(self, "position:y", position.y - 6.2, 2.35).set_ease(Tween.EASE_IN)
+	sink.parallel().tween_property(self, "rotation:z", 0.20, 2.35).set_ease(Tween.EASE_IN_OUT)
+	sink.tween_callback(queue_free)
+
+
+func _retract_arms_on_sink(k: float) -> void:
+	if _lava_model != null and is_instance_valid(_lava_model):
+		LavaBossModel.retract_arms(_lava_model, k)
 
 
 ## 「连锁爆破」的爆炸结算。用 take_damage 结算（会吃护甲/易伤），

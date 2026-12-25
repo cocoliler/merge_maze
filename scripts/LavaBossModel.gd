@@ -425,6 +425,39 @@ static func pose_arm(root: Node3D, side: int, p: float, grab_t: float, release_t
 		pos = follow_p.lerp(rest_p, k)
 		rot = follow_r.lerp(rest_r, k)
 
+	_drive_arm(arm, pos, rot)
+
+
+## 死亡下沉专用：把撑在两岸的石拳收回到熔岩湖上方并曲臂，
+## 否则身体沉下去时石拳会直直穿过岸地岩石（穿模）。
+## k: 0 = 静止撑地，1 = 完全收拢。
+static func pose_arm_retract(root: Node3D, side: int, k: float) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	var arms: Dictionary = root.get_meta("arms", {})
+	var arm = arms.get(side, null)
+	if arm == null:
+		return
+	var t := _smooth01(k)
+	var s: float = float(arm["s"])
+	var sx: float = float(arm["sx"])
+	var rest_p := Vector3(3.235 * s * sx, 0.0, 2.338 * s)
+	var folded_p := Vector3(1.92 * s * sx, 0.72 * s, 1.02 * s)
+	var rest_r := Vector3.ZERO
+	var folded_r := Vector3(-0.30, -0.25 * sx, 0.22 * sx)
+	_drive_arm(arm, rest_p.lerp(folded_p, t), rest_r.lerp(folded_r, t))
+
+
+static func retract_arms(root: Node3D, k: float) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	var arms: Dictionary = root.get_meta("arms", {})
+	for side in arms.keys():
+		pose_arm_retract(root, int(side), k)
+
+
+## 两骨 IK 的公共驱动：给定手节点目标位置 / 旋转，解出肘部与三段手臂姿态。
+static func _drive_arm(arm: Dictionary, pos: Vector3, rot: Vector3) -> void:
 	var hand: Node3D = arm["hand"]
 	var hb := Basis.from_euler(rot)
 	hand.position = pos
@@ -435,6 +468,7 @@ static func pose_arm(root: Node3D, side: int, p: float, grab_t: float, release_t
 	var sh: Vector3 = arm["shoulder"]
 	var l1: float = float(arm["l1"])
 	var l2: float = float(arm["l2"])
+	var sx: float = float(arm["sx"])
 	var to_w := wrist_target - sh
 	var dist := clampf(to_w.length(), absf(l1 - l2) + 0.001, l1 + l2 - 0.001)
 	var dir := to_w.normalized() if to_w.length_squared() > 0.000001 else Vector3.DOWN
@@ -467,6 +501,29 @@ static func _restore_arm(arm: Dictionary) -> void:
 		if node != null and is_instance_valid(node):
 			(node as Node3D).transform = e[1]
 	arm["dirty"] = false
+
+
+## 破浆登场的第一阶段：只显示撑在两岸的石拳，把躯干 / 头骨 / 手臂其余段藏起来，
+## 让「先伸手抓住陆地，再顶出身体」的演出成立；hands_only=false 恢复全身显示。
+static func set_hands_only(root: Node3D, hands_only: bool) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	var arms: Dictionary = root.get_meta("arms", {})
+	var keep: Array[Node] = []
+	for side in arms.keys():
+		var arm = arms.get(side, null)
+		if arm != null and arm["hand"] is Node:
+			keep.append(arm["hand"] as Node)
+	_set_meshes_visible_except(root, hands_only, false, keep)
+
+
+static func _set_meshes_visible_except(node: Node, hide_others: bool, in_keep: bool,
+		keep: Array[Node]) -> void:
+	var here := in_keep or keep.has(node)
+	for c in node.get_children():
+		if c is MeshInstance3D:
+			(c as MeshInstance3D).visible = (not hide_others) or here or keep.has(c)
+		_set_meshes_visible_except(c, hide_others, here, keep)
 
 
 ## 立即把某侧手臂收回静止撑地姿势

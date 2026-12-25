@@ -11,6 +11,7 @@ signal wave_changed(value: int)
 const START_GOLD := 400
 const START_LIVES := 20
 const SAVE_PATH := "user://save.cfg"
+const RUN_SAVE_SECTION := "run"              # 局内进度存档段（与最高波 / 画质分开）
 
 var gold: int = START_GOLD
 var lives: int = START_LIVES
@@ -66,6 +67,10 @@ var buffs := {
 	"life_regen": 0,     # 每波结束回复的生命
 	"refund": 0.5,       # 出售返还比例
 }
+
+## 标题页「继续游戏」读取后交给 Main._ready() 还原：地图靠 MapDefs.pending_id，
+## 其余（波次 / 金币 / 生命 / buff / 塔）都在这份快照里。取走后立即清空。
+var pending_run_restore: Dictionary = {}
 
 ## 跨地图带走的遗物暂存区：切场景前由 Main 写入，新场景 _ready() 里取走并清空。
 ## 只放在 autoload 上，因为 Main 会随着 change_scene_to_file 一起被释放。
@@ -188,4 +193,33 @@ func _patch_save(section: String, key: String, value) -> void:
 	var cf := ConfigFile.new()
 	cf.load(SAVE_PATH)
 	cf.set_value(section, key, value)
+	cf.save(SAVE_PATH)
+
+
+## 写入一局进度快照（map / wave / gold / lives / buffs / taken_cards / towers 等）。
+## 仍然走 _patch_save 的「先读再改再写」，避免冲掉 best_wave 与画质设置。
+func write_run_save(snapshot: Dictionary) -> void:
+	_patch_save(RUN_SAVE_SECTION, "snapshot", snapshot)
+
+
+func read_run_save() -> Dictionary:
+	var cf := ConfigFile.new()
+	if cf.load(SAVE_PATH) != OK:
+		return {}
+	var v = cf.get_value(RUN_SAVE_SECTION, "snapshot", {})
+	return v if v is Dictionary else {}
+
+
+func has_saved_run() -> bool:
+	return not read_run_save().is_empty()
+
+
+## 新开局 / 重开 / 战败 / 全通时清掉局内存档，标题页就不会再出现「继续游戏」
+func clear_run_save() -> void:
+	var cf := ConfigFile.new()
+	if cf.load(SAVE_PATH) != OK:
+		return
+	if not cf.has_section(RUN_SAVE_SECTION):
+		return
+	cf.erase_section(RUN_SAVE_SECTION)
 	cf.save(SAVE_PATH)
