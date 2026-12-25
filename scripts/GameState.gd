@@ -6,7 +6,9 @@ signal gold_changed(value: int)
 signal lives_changed(value: int)
 signal wave_changed(value: int)
 
-const START_GOLD := 300
+## 开局金币 300 → 400（2026-12-24）：只帮前 1~2 波把塔位铺开，不改变中后期
+## 「塔位封顶 + 升级/强化吃光金币」的收支曲线。调它是全局难度里最轻的一档。
+const START_GOLD := 400
 const START_LIVES := 20
 const SAVE_PATH := "user://save.cfg"
 

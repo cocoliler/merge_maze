@@ -1030,12 +1030,16 @@ func _recalc() -> void:
 	slow = float(d["slow"]) * (1.0 + TowerData.LV_SLOW_GROWTH * lv) * float(GameState.buffs["slow"])
 	chain = int(d.get("chain", 0))
 	dot = float(d.get("dot", 0.0)) * float(GameState.buffs["damage"])
-	# 毒瓶塔的 dot 就是毒池的每秒伤害，必须跟着等级一起长 ——
-	# 喷火塔的 dot 走的是「灼烧 tick」，一直是 Lv1 数值，两者别混用同一套口径。
-	# 塔专属倍率（buffs["tower_dmg"]，如「淬毒工坊」）也要算进来：它加的是「毒伤」，
-	# 而毒瓶塔的毒伤就是 dot，只乘 damage 会让这张卡对毒池完全无效。
+	# 毒瓶塔的 dot 是毒池每秒伤害、喷火塔的 dot 是灼烧每秒伤害：两者都跟着等级长，
+	# 但只吃「伤害成长」（不吃攻速成长 —— 灼烧/毒池不是一箭一箭打出去的）。
+	# 喷火塔的直伤吃伤害×攻速（L3 ×3.22），灼烧只吃伤害（L3 ×2.44）；如果灼烧留在 Lv1 数值，
+	# 满级喷火塔的总 DPS 只有箭塔的 69%，升级几乎只买到直伤那一半。
+	# 塔专属倍率（buffs["tower_dmg"]，如「淬毒工坊」）只加毒伤：毒瓶塔的毒伤就是 dot，
+	# 只乘 damage 会让这张卡对毒池完全无效，所以毒瓶塔额外乘 kind_bonus。
 	if kind == Kind.POISON:
 		dot *= (1.0 + TowerData.LV_DMG_GROWTH * lv) * (1.0 + kind_bonus)
+	elif kind == Kind.FLAME:
+		dot *= (1.0 + TowerData.LV_DMG_GROWTH * lv)
 	crit_bonus = 0.0
 
 	# 经济塔的收入同样跟着等级长（但成长率单独写，见 TowerData.MINER_*）。

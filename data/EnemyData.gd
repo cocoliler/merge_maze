@@ -40,7 +40,7 @@ const BOSS_AURA_INTERVAL := 7.0
 const BOSS_AURA_RADIUS := 6.5
 const BOSS_AURA_STACKS := 3
 const EMPOWER_SIZE := 0.16
-const EMPOWER_HP := 0.25
+const EMPOWER_HP := 0.15
 const EMPOWER_SPEED := 0.15
 
 ## 大首领 · 狂暴（半血时一次性）：移速 +BOSS_ENRAGE_HASTE、护甲 +BOSS_ENRAGE_ARMOR。
@@ -145,7 +145,7 @@ const DATA := {
 	Kind.GRUNT: {"name": "小兵", "hp": 62.0, "speed": 2.30, "reward": 8, "color": Color(0.88, 0.38, 0.42), "size": 1.45, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "最基础的敌人，血量较低"},
 	Kind.RUNNER: {"name": "疾行者", "hp": 44.0, "speed": 3.70, "reward": 10, "color": Color(0.95, 0.80, 0.35), "size": 1.20, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "移动迅速，但很脆弱"},
 	Kind.TANK: {"name": "重甲", "hp": 280.0, "speed": 1.40, "reward": 24, "color": Color(0.55, 0.45, 0.85), "size": 1.95, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "高血量，移动缓慢"},
-	Kind.BOSS: {"name": "烬冠祭司", "hp": 1900.0, "speed": 1.00, "reward": 260, "color": Color(0.95, 0.20, 0.55), "size": 3.05, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.4, "desc": "烬冠祭司：血量极高、护甲减免 15%。开波先铺白雾：站在雾里的敌人不可锁定、免疫伤害、看不见身影；它自己等这一波出一半才出发。技能①虚空赐福：每 7 秒给周围 6.5 内的敌军叠一层强化（体型 +16%、生命上限 +25%、移速 +15%，最多 3 层）；技能②狂暴：半血后移速 +35%、护甲 +10% 并召唤 3 只小兵"},
+	Kind.BOSS: {"name": "烬冠祭司", "hp": 1600.0, "speed": 1.00, "reward": 260, "color": Color(0.95, 0.20, 0.55), "size": 3.05, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.4, "desc": "烬冠祭司：血量极高、护甲减免 15%。开波先铺白雾：站在雾里的敌人不可锁定、免疫伤害、看不见身影；它自己等这一波出一半才出发。技能①虚空赐福：每 7 秒给周围 6.5 内的敌军叠一层强化（体型 +16%、生命上限 +15%、移速 +15%，最多 3 层）；技能②狂暴：半血后移速 +35%、护甲 +10% 并召唤 3 只小兵"},
 	Kind.MINI_BOSS: {"name": "裂角斧手", "hp": 620.0, "speed": 1.35, "reward": 80, "color": Color(0.96, 0.50, 0.20), "size": 2.35, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.55, "desc": "裂角斧手：血量厚实，常带重甲冲锋。技能①战吼：每 8 秒给周围 7 内的所有友军 +35% 移速 3.5 秒；技能②集结：半血时召唤 2 只小兵"},
 	Kind.FLYER: {"name": "飞行怪", "hp": 36.0, "speed": 3.2, "reward": 12, "color": Color(0.65, 0.55, 0.95), "size": 1.15, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "飞行单位，无视地形直线飞向基地"},
 	Kind.SHIELD: {"name": "护盾怪", "hp": 120.0, "speed": 1.8, "reward": 20, "color": Color(0.35, 0.75, 0.90), "size": 1.60, "flying": false, "armor": 0.3, "heal": 0.0, "split": 0, "cloak": false, "desc": "护盾减伤 30%，磨起来很拖时间；奖励比同级怪高"},
