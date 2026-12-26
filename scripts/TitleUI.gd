@@ -16,11 +16,12 @@ const BG_STYLES := [
 	{"id": "frost", "name": "霜渊 · 冰窟", "path": "res://textures/title/title_frost.png"},
 	{"id": "volcano", "name": "炎龙 · 熔心", "path": "res://textures/title/title_volcano.png"},
 ]
-## 有没有局内进度存档决定首页是否多出「继续游戏」第一项
+## 有没有局内进度存档决定首页是否多出「继续游戏」/「放弃存档」两项
 var menu_items: Array[String] = []
 
 var bg: TextureRect
 var bg_idx: int = 0
+var menu_box: VBoxContainer
 var menu_btns: Array[Button] = []
 var menu_idx: int = 0
 var bg_name_lbl: Label
@@ -47,12 +48,7 @@ func _ready() -> void:
 		call_deferred("_start_game")
 		return
 
-	menu_items = []
-	if GameState.has_saved_run():
-		menu_items.append("继续游戏")
-	menu_items.append("开始游戏")
-	menu_items.append("操作说明")
-	menu_items.append("退出游戏")
+	_rebuild_menu_items()
 	_build()
 	_select_bg(0)
 	_refresh_menu()
@@ -162,31 +158,16 @@ func _build() -> void:
 	_menu_hover = _flat_style(Color(0.10, 0.38, 0.65, 0.40), Color(0.45, 0.78, 1.0, 0.35), 1, 2)
 	_menu_selected = _flat_style(BLUE_HI, BLUE_LINE, 2, 3)
 
-	var menu := VBoxContainer.new()
-	menu.anchor_left = 0.0
-	menu.anchor_top = 0.44
-	menu.offset_left = 72
-	menu.offset_top = 0
-	menu.offset_right = 492
-	menu.offset_bottom = 0
-	menu.add_theme_constant_override("separation", 16)
-	add_child(menu)
-
-	for label_text in menu_items:
-		var b := Button.new()
-		b.text = label_text
-		b.custom_minimum_size = Vector2(420, 64)
-		b.focus_mode = Control.FOCUS_NONE
-		b.add_theme_font_size_override("font_size", 34)
-		b.add_theme_color_override("font_color", TEXT)
-		b.add_theme_color_override("font_hover_color", TEXT)
-		b.add_theme_color_override("font_pressed_color", TEXT)
-		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		if _font_bold != null:
-			b.add_theme_font_override("font", _font_bold)
-		b.pressed.connect(_on_menu_pressed.bind(menu_btns.size()))
-		menu.add_child(b)
-		menu_btns.append(b)
+	menu_box = VBoxContainer.new()
+	menu_box.anchor_left = 0.0
+	menu_box.anchor_top = 0.44
+	menu_box.offset_left = 72
+	menu_box.offset_top = 0
+	menu_box.offset_right = 492
+	menu_box.offset_bottom = 0
+	menu_box.add_theme_constant_override("separation", 16)
+	add_child(menu_box)
+	_populate_menu()
 
 	# —— 最底部：左右箭头切换背景（无缩略图、无背景说明） ——
 	var switcher := HBoxContainer.new()
@@ -294,6 +275,52 @@ func _build_help() -> void:
 	vb.add_child(close)
 
 
+## 按当前是否存在局内存档重建菜单文本列表：有存档时依次是
+## 「继续游戏」「放弃存档」，否则直接从「开始游戏」开始
+func _rebuild_menu_items() -> void:
+	menu_items = []
+	if GameState.has_saved_run():
+		menu_items.append("继续游戏")
+		menu_items.append("放弃存档")
+	menu_items.append("开始游戏")
+	menu_items.append("操作说明")
+	menu_items.append("退出游戏")
+
+
+## 按 menu_items 重建菜单按钮（放弃存档后菜单项会变少，必须重新生成并重新绑定下标）
+func _populate_menu() -> void:
+	for b in menu_btns:
+		if b != null and is_instance_valid(b):
+			menu_box.remove_child(b)
+			b.queue_free()
+	menu_btns.clear()
+	for label_text in menu_items:
+		var b := Button.new()
+		b.text = label_text
+		b.custom_minimum_size = Vector2(420, 64)
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_size_override("font_size", 34)
+		b.add_theme_color_override("font_color", TEXT)
+		b.add_theme_color_override("font_hover_color", TEXT)
+		b.add_theme_color_override("font_pressed_color", TEXT)
+		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		if _font_bold != null:
+			b.add_theme_font_override("font", _font_bold)
+		b.pressed.connect(_on_menu_pressed.bind(menu_btns.size()))
+		menu_box.add_child(b)
+		menu_btns.append(b)
+
+
+## 放弃已保存的局内进度：只清 run 段，最高波次等其它数据保留；菜单回到无存档状态
+func _abandon_save() -> void:
+	Sound.play("click")
+	GameState.clear_run_save()
+	_rebuild_menu_items()
+	_populate_menu()
+	menu_idx = 0
+	_refresh_menu()
+
+
 func _refresh_menu() -> void:
 	for i in range(menu_btns.size()):
 		var b := menu_btns[i]
@@ -326,6 +353,8 @@ func _on_menu_pressed(idx: int) -> void:
 	match menu_items[idx]:
 		"继续游戏":
 			_continue_game()
+		"放弃存档":
+			_abandon_save()
 		"开始游戏":
 			_start_game()
 		"操作说明":
@@ -377,6 +406,5 @@ func _start_game() -> void:
 	GameState.clear_run_save()
 	GameState.carried_buffs.clear()
 	GameState.carried_cards.clear()
-	GameState.pending_relic_picks = 0
 	MapDefs.pending_id = MapDefs.DEFAULT_ID
 	get_tree().change_scene_to_file(MapDefs.MAIN_SCENE)

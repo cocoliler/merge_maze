@@ -70,8 +70,6 @@ var spawn_infinite: bool = false    # 第三关终波：主队列出完就无限
 var spawn_cursor: int = 0
 var taken_cards := {}
 var _pending_end_after_cards: bool = false   # 第 10 波遗物选完后自动前往下一章
-var _backfill_picks_left: int = 0            # 地图切换补选遗物：还需要补选几张
-var _backfill_total: int = 0                 # 本次一共补选了 N 张（收尾提示用）
 var _finale_active: bool = false             # 第三关 boss 沉入岩浆 → 心脏升起 → 强化水晶的过场进行中
 var _heart_node: Node3D = null               # 过场中的熔心之主心脏（3D 模型）
 var _heart_t: float = 0.0
@@ -100,21 +98,14 @@ var _fullscreen: bool = false
 # 而是**显卡被喂满了**：敌人与特效越多，每帧的绘制调用越多（实测 700 → 2300），
 # 无上限地满速渲染时，Windows 桌面合成（DWM）会跟着掉帧 —— 于是整机都像卡住。
 # 三层兜底，每层都只动画面，不动任何数值：
-#   1) 帧率上限：有 vsync 时听 vsync，没有也绝不会跑到 400 帧空烧 GPU；
+#   1) 帧率上限：默认 144，有 vsync 时听 vsync，没有也绝不会跑到 400 帧空烧 GPU；
 #   2) 窗口失焦 / 最小化：压到 15 帧，后台不许跟桌面抢显卡；
-#   3) 掉帧就降一档画质（关太阳阴影 = 少一整趟 shadow pass，实测 draw call −31%），
-#      还不够就降 3D 分辨率、缩特效密度 —— 这一档可以手动选（暂停面板 / F3），
-#      选了会存进存档，下次进游戏还是这一档。
-## 前台帧率上限按画质档走。为什么默认只给 60 而不是 144：
-## 「整台电脑像陷入慢动作、什么都动不了」不是帧率不够，而是**显卡队列被喂爆** ——
-## 提交速度长期超过显卡出图速度时，WDDM 的队列会越积越深，桌面合成（DWM）抢不到 GPU，
-## 鼠标、开始菜单、别的窗口一起变成慢动作。帧率上限是唯一能直接掐住提交速度的阀门，
-## 而且它不依赖「fps 掉下去」这个信号：队列很深时 fps 照样报得很高，自适应根本不会触发。
-## 144 → 60 只是把 GPU 负载砍到约 40%，普通显卡就有余量分给桌面了。
-const FPS_CAP_HIGH := 144     # 「高」档：有 vsync 时其实等于刷新率
-const FPS_CAP_MID := 60       # 「中」档（默认）
-const FPS_CAP_LOW := 30       # 「低」档：显卡实在不行的最后一步
+#   3) 掉帧就降一档画质（默认固定「中」档：关太阳阴影 = 少一整趟 shadow pass，实测 draw call −31%），
+#      还不够就降 3D 分辨率、缩特效密度 —— 只做自动兜底，不再提供手动画质设置。
+## 前台帧率上限：默认 144。有 vsync 时实际等于显示器刷新率。
+const FPS_CAP := 144
 const FPS_CAP_BG := 15        # 失焦 / 最小化时的帧率上限
+const QUALITY_BASE := 1       # 固定「中」档画质：关太阳阴影，泛光 / 3D 分辨率 / 特效全开
 const QUALITY_SAMPLE := 2.0   # 画质采样窗口（秒）：太短会被一次卡顿误判
 const QUALITY_WARMUP := 6.0   # 进图后的观察期（秒）：开局加载与首帧着色器编译都会掉帧，别误判
 ## 掉帧判据用「相对显示器刷新率的比例」而不是写死 45/58：
@@ -127,14 +118,12 @@ const QUALITY_HOLD := 3.0     # 每次升降后的冷却（秒），给渲染器
 const QUALITY_MAX := 3
 const QUALITY_SCALE := [1.0, 1.0, 0.85, 0.7]   # 各档的 3D 渲染分辨率
 const QUALITY_FX := [1.0, 1.0, 0.6, 0.35]      # 各档的特效密度
-const QUALITY_NAME := ["高", "中", "低"]        # 玩家能选的三个基准档 = 0 / 1 / 2
 
 var _sun: DirectionalLight3D     # 太阳：关它的阴影等于整趟阴影 pass 都不跑
 var _env: Environment            # 低画质要关泛光（glow 是整条全屏后处理链）
 var _stall_hits: int = 0         # 8 秒窗口内的长帧次数
 var _stall_win: float = 0.0
-var _q_base: int = 0         # 玩家选的基准档（0 高 / 1 中 / 2 低），掉帧只在它下面再降一级
-var _q_level: int = 0        # 当前实际档位，范围 [_q_base, _q_base + 1]
+var _q_level: int = 0        # 当前实际档位，正常在 [QUALITY_BASE, QUALITY_BASE + 1]，严重卡顿兜底可到 3
 var _q_target: float = 60.0  # 目标帧率 = 显示器刷新率（不超过帧率上限）
 var _q_time: float = 0.0
 var _q_hold: float = 0.0
@@ -251,7 +240,6 @@ func _ready() -> void:
 	ui.name = "UI"
 	add_child(ui)
 	ui.setup(self)
-	ui.update_quality_text(_q_base)
 	_start_perf_log()
 	if _soak_want > 0.0:
 		_start_soak()
@@ -265,12 +253,6 @@ func _ready() -> void:
 		_apply_run_restore(restore)
 	else:
 		_save_run()   # 开局即写入进度快照，退出时再覆盖成最新状态
-	# 地图切换工具补选遗物：切到较后章节时把前面章节缺的遗物逐次三选一补上
-	_backfill_picks_left = maxi(GameState.pending_relic_picks, 0)
-	GameState.pending_relic_picks = 0
-	_backfill_total = _backfill_picks_left
-	if _backfill_picks_left > 0:
-		call_deferred("_offer_backfill_card")
 
 	print("[Main] 地图 %s（%s）：%d 条路线 / %d 个布防台" % [
 		map_id, MapDefs.name_of(map_id), grid.lanes.size(), grid.build_slots.size()])
@@ -314,89 +296,41 @@ func _notification(what: int) -> void:
 			_apply_fps_cap()
 			if _q_age > 1.0:
 				_perf_write("[%s] 窗口回前台 -> %d 帧上限" % [
-					Time.get_time_string_from_system(), _fg_cap()], true)
+					Time.get_time_string_from_system(), FPS_CAP], true)
 			# 回到前台立刻重采样：后台的低帧率不能算进画质判断
 			_q_time = 0.0
 			_q_fast = 0.0
 
 
-## 「低」档会在 30 帧封顶、「中」档 60 帧：弱显卡上 144 帧的负载约是 60 帧的 2.5 倍，
-## 而塔防对帧率不敏感 —— 宁可少几十帧，也要把显卡让一点出来给桌面，别把队列喂爆。
-## 注意这里只跟**玩家选的基准档**挂钩，不跟自动降档挂钩：
-## 否则自动降到 2 档后帧率被自己封在 30，永远升不回好看的那一档。
-func _fg_cap() -> int:
-	return [FPS_CAP_HIGH, FPS_CAP_MID, FPS_CAP_LOW][clampi(_q_base, 0, 2)]
-
-
+## 前台帧率上限固定 144（有 vsync 时等于刷新率）；失焦 / 最小化压到 15 帧，别跟桌面抢显卡。
 func _apply_fps_cap() -> void:
-	Engine.max_fps = FPS_CAP_BG if _bg else _fg_cap()
+	Engine.max_fps = FPS_CAP_BG if _bg else FPS_CAP
 
 
-## 画质基准档：存档里选过就用存档，没选过就用默认档（见 _guess_quality_base）。
-## 默认档已经是「中」，玩家不用自己翻菜单，也就不会「先卡一盘再去找设置」。
+## 固定使用「中」档画质（关太阳阴影，泛光 / 分辨率 / 特效全开），不再读取或保存玩家画质设置。
 func _init_quality() -> void:
-	if GameState.quality_preset >= 0:
-		_q_base = clampi(GameState.quality_preset, 0, 2)
-	else:
-		_q_base = _guess_quality_base()
 	_refresh_quality_target()
-	_set_quality(_q_base)
+	_set_quality(QUALITY_BASE)
 	_apply_fps_cap()
 
 
-## 目标帧率 = 显示器刷新率，且不超过当前帧率上限（「低」档封顶 60）
+## 目标帧率 = 显示器刷新率，且不超过 144 帧上限
 func _refresh_quality_target() -> void:
 	var refresh := DisplayServer.screen_get_refresh_rate()
-	_q_target = clampf(refresh if refresh > 0.0 else 60.0, 30.0, float(_fg_cap()))
-
-
-## 首次进游戏（存档里还没选过画质）的默认档：**中**。
-## 为什么默认不全开：「玩到途中整台电脑都卡」说明默认档已经把显卡喂满了，
-## 而少一趟太阳阴影 pass（实测 draw call −31%）是最划算的第一步 ——
-## 影子是这个俯视角里最不重要的画面元素，先砍它换整机流畅。
-## 想要全开：F3 或暂停面板切「高」，选过一次会记住，不会每局再问。
-## 软件渲染（没有可用显卡驱动）直接给「低」：那种机器上阴影和分辨率都别想。
-func _guess_quality_base() -> int:
-	var dev := RenderingServer.get_video_adapter_name().to_lower()
-	for w in ["microsoft basic", "llvmpipe", "swiftshader", "software"]:
-		if dev.contains(w):
-			print("[Main] 显卡「%s」是软件渲染，画质默认「低」" % dev)
-			return 2
-	return 1
-
-
-## 玩家手动选画质（暂停面板的按钮 / F3）：0 高 / 1 中 / 2 低。
-## 存进存档，下次进游戏直接沿用 —— 这台机器扛不住「高」的话不用每局重设一遍。
-func set_quality_preset(base: int) -> void:
-	_q_base = clampi(base, 0, 2)
-	GameState.quality_preset = _q_base
-	GameState.save_quality()
-	_q_fast = 0.0
-	_refresh_quality_target()
-	_apply_fps_cap()
-	_set_quality(_q_base)
-	if ui != null:
-		ui.update_quality_text(_q_base)
-	var detail: String = ["阴影 + 泛光 + 144 帧", "关太阳阴影 + 60 帧上限（默认）",
-		"关阴影 / 泛光 + 降分辨率 + 缩特效 + 30 帧上限"][_q_base]
-	_flash_info("画质：%s  （F3 切换，会记住）\n%s" % [QUALITY_NAME[_q_base], detail])
-
-
-func cycle_quality_preset() -> void:
-	set_quality_preset((_q_base + 1) % 3)
+	_q_target = clampf(refresh if refresh > 0.0 else 60.0, 30.0, float(FPS_CAP))
 
 
 ## F4：把当前负载数据弹到信息栏。整台电脑卡的时候按一下，把这几行拍下来就能定位
 ## 是「掉在显卡（绘制调用高）」还是「掉在逻辑（帧时间高但绘制调用低）」。
 func _perf_snapshot() -> void:
 	var ms := Performance.get_monitor(Performance.TIME_PROCESS)
-	_flash_info("性能快照\nfps %d / 目标 %d / 逻辑 %.1f ms\n绘制调用 %d，图元 %d\n节点 %d，内存 %.0f MB\n画质 %s（实际档 %d）\n显卡 %s" % [
+	_flash_info("性能快照\nfps %d / 目标 %d / 逻辑 %.1f ms\n绘制调用 %d，图元 %d\n节点 %d，内存 %.0f MB\n画质档 %d（上限 %d 帧）\n显卡 %s" % [
 		Engine.get_frames_per_second(), int(_q_target), ms * 1000.0,
 		int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 		int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)),
 		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
 		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
-		QUALITY_NAME[_q_base], _q_level,
+		_q_level, FPS_CAP,
 		RenderingServer.get_video_adapter_name()])
 	_info_hold = 8.0    # 快照要多停一会儿才看得清
 
@@ -422,7 +356,7 @@ func _update_quality(delta: float) -> void:
 		_q_fast = 0.0
 		return
 	var fps := Engine.get_frames_per_second()
-	var ceiling := mini(_q_base + 1, QUALITY_MAX)
+	var ceiling := mini(QUALITY_BASE + 1, QUALITY_MAX)
 	# 下限 40 帧是为了不把「本来就慢一点」当成卡；但显示刷新率只有 30 的机器上
 	# 40 帧永远到不了，所以再夹一道「别超过目标的 95%」，否则会一直卡在降档状态
 	var drop_at := minf(maxf(QUALITY_MIN_DROP_FPS, _q_target * QUALITY_DROP_RATIO), _q_target * 0.95)
@@ -434,7 +368,7 @@ func _update_quality(delta: float) -> void:
 		_q_fast = 0.0
 		_set_quality(_q_level + 1)
 		_q_hold = QUALITY_HOLD
-	elif fps >= rise_at and _q_level > _q_base:
+	elif fps >= rise_at and _q_level > QUALITY_BASE:
 		# 升画质要「连续快够 QUALITY_RISE_WAIT 秒」：降是为了救急，升是为了好看，
 		# 两者不对称才不会出现「关阴影 → 快到 60 → 开阴影 → 又掉到 40」的鬼畜循环。
 		_q_fast += QUALITY_SAMPLE
@@ -446,13 +380,11 @@ func _update_quality(delta: float) -> void:
 		_q_fast = 0.0
 
 
-## 画质档位（只影响画面，不改任何数值）：
-##   0 全开 / 1 关太阳阴影（少一整趟 shadow pass，实测 draw call −31%）
-##   / 2 3D 分辨率 0.85 + 特效 0.6 / 3 0.7 + 特效 0.35（连伤害飘字都关掉）
+## 画质档位（只影响画面，不改任何数值；基准固定为「中」= 1）：
+##   1 关太阳阴影（少一整趟 shadow pass，实测 draw call −31%），泛光 / 分辨率 / 特效全开
+##   / 2 3D 分辨率 0.85 + 特效 0.6 + 关泛光 / 3 0.7 + 特效 0.35（严重卡顿兜底）
 func _set_quality(level: int) -> void:
-	# 只在「玩家选的基准档」和「比它再低一档」之间浮动：玩家手动选了低，
-	# 自动逻辑就不会擅自从最低档跳回全开
-	level = clampi(level, _q_base, mini(_q_base + 1, QUALITY_MAX))
+	level = clampi(level, QUALITY_BASE, QUALITY_MAX)
 	if level == _q_level:
 		return
 	_q_level = level
@@ -465,16 +397,16 @@ func _set_quality(level: int) -> void:
 	if vp != null:
 		vp.scaling_3d_scale = float(QUALITY_SCALE[level])
 	Fx.quality = float(QUALITY_FX[level])
-	print("[Main] 画质档位 -> %d（基准 %d，fps=%d）" % [level, _q_base, Engine.get_frames_per_second()])
-	_perf_write("[%s] 画质档 -> %d（基准 %d，fps %d，阴影 %s，泛光 %s）" % [
-		Time.get_time_string_from_system(), level, _q_base, Engine.get_frames_per_second(),
+	print("[Main] 画质档位 -> %d（fps=%d）" % [level, Engine.get_frames_per_second()])
+	_perf_write("[%s] 画质档 -> %d（fps %d，阴影 %s，泛光 %s）" % [
+		Time.get_time_string_from_system(), level, Engine.get_frames_per_second(),
 		"开" if level < 1 else "关", "开" if level < 2 else "关"], true)
 
 
 ## 「整台电脑慢动作、什么都按不动」的现场兜底。
 ## 判据是**真实长帧**（≥0.4 秒），不是平均帧率 —— 队列积压时平均帧率可能还很漂亮，
 ## 真正能感觉到的只有「画面一顿一顿、鼠标拖不动」。12 秒内出现 3 次就认为扛不住，
-## 直接把画质踩到最低、帧率封 30 并**写进存档**（下次进游戏就是低档，不用再卡一遍）。
+## 直接把画质临时踩到最低档（不写存档，重开游戏恢复正常画质）。
 ## delta 要除掉 time_scale：2 倍速时 0.2 秒的真实卡顿会被放大成 0.4，会误判。
 ## 前 12 秒不判：首次使用的着色器编译本来就是几百毫秒的长帧，别把它当成机器不行。
 const STALL_MS := 0.4
@@ -500,16 +432,15 @@ func _watch_stall(delta: float) -> void:
 
 
 func _emergency_quality() -> void:
-	if _q_base >= 2 and _q_level >= 3:
+	if _q_level >= QUALITY_MAX:
 		return
 	if _soak:
 		# 自测要保持固定负载，别自己降档把问题掩盖掉；只记一笔
 		print("[Soak] 出现连续长帧（>0.4s），自测模式不自动降档")
 		return
-	print("[Main] 检测到连续长帧（>0.4s），画质降到最低、帧率封 %d" % FPS_CAP_LOW)
-	set_quality_preset(2)
+	print("[Main] 检测到连续长帧（>0.4s），画质临时降到最低档")
 	_set_quality(QUALITY_MAX)
-	_flash_info("检测到严重卡顿：已切到「低」画质 + %d 帧上限\n设置已记住（F3 可改回）" % FPS_CAP_LOW)
+	_flash_info("检测到严重卡顿：已临时降到最低画质\n重开游戏后恢复正常画质")
 
 
 func _on_stat_changed(_v: int) -> void:
@@ -678,9 +609,9 @@ func _start_perf_log() -> void:
 		RenderingServer.get_video_adapter_name(),
 		RenderingServer.get_video_adapter_vendor(),
 		RenderingServer.get_video_adapter_api_version()])
-	_perf_file.store_line("# 窗口 %dx%d / 刷新率 %.0f Hz / CPU %d 核 / 内存 %d MB / 画质基准 %d" % [
+	_perf_file.store_line("# 窗口 %dx%d / 刷新率 %.0f Hz / CPU %d 核 / 内存 %d MB" % [
 		win.x, win.y, DisplayServer.screen_get_refresh_rate(),
-		OS.get_processor_count(), mem_total, _q_base])
+		OS.get_processor_count(), mem_total])
 	_perf_file.flush()
 	print("[Main] 性能日志: ", ProjectSettings.globalize_path(_perf_path))
 
@@ -741,7 +672,7 @@ func _start_soak() -> void:
 	_soak = true
 	_soak_left = _soak_want
 	_soak_gap = 2.0
-	GameState.crystal_invincible = true
+	GameState.soak_invincible = true
 	GameState.gold = 999999
 	var kinds := [Tower.Kind.ARROW, Tower.Kind.CANNON, Tower.Kind.FROST,
 		Tower.Kind.TESLA, Tower.Kind.FLAME, Tower.Kind.POISON, Tower.Kind.MINER]
@@ -749,7 +680,9 @@ func _start_soak() -> void:
 	for s in grid.build_slots:
 		_place_tower(kinds[i % kinds.size()], s)
 		i += 1
-	debug_jump_wave(20)
+	# 直接从第 20 波起开战（跳过首领介绍页）
+	GameState.set_wave(19)
+	start_wave(true)
 	game_speed = 2.0
 	Engine.time_scale = 2.0
 	if ui != null:
@@ -1050,23 +983,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				ui.hide_boss_intro()
 			elif ui != null and ui.codex_visible():
 				ui.hide_codex()
-			elif ui != null and ui.map_switch_visible():
-				ui.toggle_map_switch()
-			elif ui != null and ui.god_visible():
-				ui.toggle_god()
 			elif build_kind >= 0:
 				set_build_kind(-1)
 			else:
 				toggle_pause()
-		elif event.keycode == KEY_F1:
-			if ui != null:
-				ui.toggle_map_switch()
-		elif event.keycode == KEY_F2:
-			if ui != null:
-				ui.toggle_god()
-		elif event.keycode == KEY_F3:
-			# 画质：高 → 中 → 低 轮换（会存进存档）。整台电脑被拖卡时先按它
-			cycle_quality_preset()
 		elif event.keycode == KEY_F4:
 			_perf_snapshot()
 		elif event.keycode == KEY_Q:
@@ -1171,13 +1091,6 @@ func _on_left_press() -> void:
 		_left_anchor = p
 		return
 
-	# 上帝模式：面板开着时左键 = 在点到的格子上刷怪。这里**先于**建造 / 选中处理，
-	# 也不进入平移拖动 —— 一次点击就是一发出怪，拖拽平移交给中键。
-	if ui != null and ui.god_visible():
-		if grid.in_bounds(c):
-			debug_spawn_at(ui.god_kind(), c, ui.god_count, ui.god_hp)
-		return
-
 	if build_kind >= 0:
 		var existing = grid.tower_at(c) if grid.in_bounds(c) else null
 		if existing != null and is_instance_valid(existing):
@@ -1247,7 +1160,7 @@ func _on_right_press() -> void:
 func _try_build(c: Vector2i) -> void:
 	if build_kind < 0:
 		return
-	# 兜底：跳波等操作后可能残留一个「已重新上锁」的建造类型
+	# 兜底：波次切换等操作后可能残留一个「已重新上锁」的建造类型
 	if not Tower.is_unlocked(build_kind):
 		set_build_kind(-1)
 		Sound.play("click")
@@ -1612,7 +1525,7 @@ func _spawn_next() -> void:
 	elif k == Enemy.Kind.FIREBAT and _firebat_hint_wave != GameState.wave:
 		# 每波只提示第一次：一波最多两只，同一条提示刷两遍只会占住信息面板
 		_firebat_hint_wave = GameState.wave
-		_flash_info("火翼蝠魔从熔岩湖里破浆而出了！它飞得快、血薄，记得优先点掉")
+		_flash_info("火翼蝠魔从熔岩湖里破浆而出了！它移动偏慢、血薄，记得优先点掉")
 	elif k == Enemy.Kind.MAGMAGOLEM and _golem_hint_wave != GameState.wave:
 		_golem_hint_wave = GameState.wave
 		_flash_info("炎岩巨魔会顶出岩块封住附近的塔，让它哑火 4.5 秒 —— 看到「岩石封锁」就靠别处的塔补火力")
@@ -2343,56 +2256,18 @@ func choose_card(id: String) -> void:
 		_pending_end_after_cards = false
 		_finish_chapter()
 		return
-	# 地图切换补选遗物：一次选完继续弹下一张，全部补完再提示
-	if _backfill_picks_left > 0:
-		_backfill_picks_left -= 1
-		if _backfill_picks_left > 0:
-			call_deferred("_offer_backfill_card")
-		else:
-			_flash_info("已补齐前面章节缺失的遗物（共补选 %d 张）" % _backfill_total)
-			_backfill_total = 0
 	_save_run()
 
-
-## 地图切换补选遗物：每选一张少一张，直到把前面章节缺的次数补满
-func _offer_backfill_card() -> void:
-	if _backfill_picks_left <= 0 or ui == null:
-		return
-	var cards := Cards.offer(3, taken_cards)
-	if cards.is_empty():
-		_backfill_picks_left = 0
-		return
-	ui.show_cards(cards, "补选遗物（还差 %d 张）—— 选择一张强化卡" % _backfill_picks_left)
-
-
-## 目标章节之前「本该已经拿到」的遗物数量：前面每张地图各给 RELIC_WAVES.size() 次
-func _expected_relics_before(id: String) -> int:
-	var n := 0
-	for mid in MapDefs.ids():
-		if mid == id:
-			break
-		n += RELIC_WAVES.size()
-	return n
-
-
-## 当前已拿遗物数量（taken_cards 各卡次数之和）
-func _owned_relic_count() -> int:
-	var n := 0
-	for v in taken_cards.values():
-		n += int(v)
-	return n
 
 # ---------------------------------------------------------------- 地图切换
 
 ## 切换到指定地图：重载唯一的游戏场景，目标地图靠 MapDefs.pending_id 传递。
 ## 金币 / 焰心 / 波次 / 塔都从头开始，但遗物（buff + 已拿卡牌计数）打包进 GameState 带走。
-## 如果是靠地图切换工具跳到后面的章节、前面章节的遗物没拿够，新地图开场会用三选一逐次补选。
 func go_to_map(id: String) -> void:
 	if not MapDefs.has(id):
 		push_warning("Main: 未知地图 id = %s" % id)
 		return
 	GameState.carry_relics(GameState.buffs, taken_cards)
-	GameState.pending_relic_picks = maxi(_expected_relics_before(id) - _owned_relic_count(), 0)
 	MapDefs.pending_id = id
 	get_tree().paused = false
 	Engine.time_scale = 1.0
@@ -2406,117 +2281,6 @@ func go_to_next_map() -> void:
 		_flash_info("已经是最后一张地图了")
 		return
 	go_to_map(nid)
-
-
-# ---------------------------------------------------------------- 测试工具
-
-## 测试用：跳到指定波次并立即开战（直接测某一波的首领 / 阵容）
-func debug_jump_wave(target: int) -> void:
-	_debug_prepare(target)
-	start_wave(true)      # 测试直接开战，不弹首领介绍页
-
-
-## 测试用：只把波次指针挪到目标波（下一波就是该波），不立刻开战
-func debug_set_wave(target: int) -> void:
-	_debug_prepare(target)
-	if ui != null:
-		ui.refresh()
-
-
-## 清场 + 复位结算状态，再把波次设成 target - 1（开战后正好是 target）
-func _debug_prepare(target: int) -> void:
-	var wave := clampi(target, 1, 999)
-	wave_active = false
-	GameState.wave_active = false
-	_pending_unlock_msg = ""
-	spawn_queue.clear()
-	spawn_timer = 0.0
-	spawn_interval = 0.0
-	spawn_infinite = false
-	game_over = false
-	won = false
-	GameState.running = true
-	_clear_selection()
-	_debug_clear_units()
-	# 关掉暂停 / 结算 / 卡牌 / 波次结算 / 变异这些会挡住操作的弹窗
-	get_tree().paused = false
-	if ui != null:
-		ui.close_mutation_panel()
-		ui.show_pause(false)
-		ui.hide_end()
-		ui.hide_cards()
-		ui.hide_wave_result()
-	GameState.set_wave(wave - 1)
-	_last_lives = GameState.lives
-	if ui != null:
-		ui.refresh()
-
-
-## 测试用：一键清怪。清空场上敌人 + 本波还没刷出来的队列；
-## 如果正在战斗中，这一波会直接结算并弹出三选一卡。
-func debug_clear_enemies() -> void:
-	_debug_clear_units()
-	spawn_queue.clear()
-	spawn_timer = 0.0
-	spawn_interval = 0.0
-	spawn_infinite = false
-	_flash_info("测试：已清空场上敌人")
-
-
-## 直接移除场上所有敌人与飞行中的子弹（不走伤害结算，不给金币 / 击杀数）
-func _debug_clear_units() -> void:
-	_clear_fog()
-	_clear_rock_seals()
-	for e in get_tree().get_nodes_in_group("enemies"):
-		if e != null and is_instance_valid(e):
-			e.queue_free()
-	if towers_root != null:
-		for c in towers_root.get_children():
-			if c is Bullet:
-				c.queue_free()
-
-
-## 上帝模式：在**任意格子**刷怪（面板由 GameUI 提供，F2 开关）。
-##
-## 不需要路线格：path_home_cells_from() 对非路线格会挑「离它最近的那一格路线」，
-## 从那里顺着 lane 回家，所以点水面 / 岩石 / 塔旁边都能出怪。
-## 血量 = 当前波次成长 × 面板上的倍率，用来现场压测某座塔的输出够不够。
-func debug_spawn_at(kind: int, c: Vector2i, count: int = 1, hp_mult: float = 1.0) -> int:
-	if grid == null or game_over or not grid.in_bounds(c):
-		return 0
-	var cells := grid.path_home_cells_from(c)
-	if cells.is_empty():
-		return 0
-	# 碎冰者沿雪径走、只在湖面那一段砸冰抄近道 —— 路线由 swim_route_home() 给。
-	# 没水的图，或者这条线根本不经过水，就老老实实走雪径：别为了「会游泳的怪」
-	# 算出一条横穿草坪的直线路径。
-	# **霜崽自己不碎冰**：冰面没被碎冰者凿开之前，上帝模式刷出来的霜崽也走大路
-	# （和正式波次用同一条规则，测试时看到的就是玩家看到的行为）。
-	var swim := Vector2i(-1, -1)
-	var can_swim := kind == Enemy.Kind.ICEBREAKER \
-		or (kind == Enemy.Kind.FROSTLING and GameState.ice_opened)
-	if can_swim and grid.has_water():
-		var route := grid.swim_route_home(c)
-		if not route.is_empty() and int(route.get("from", -1)) >= 0:
-			cells = route["cells"]
-			swim = Vector2i(int(route["from"]), int(route["to"]))
-	var path := grid.cells_to_world(cells)
-	var base_pos := grid.cell_to_world(c)
-	var n := clampi(count, 1, 12)
-	for i in n:
-		# 多只时在格子里摊成一小圈，否则它们会完全重叠、看起来只出了一只
-		var off := Vector3.ZERO
-		if n > 1:
-			var a := TAU * float(i) / float(n)
-			off = Vector3(cos(a), 0.0, sin(a)) * (GameGrid.CELL * 0.30)
-		var e := Enemy.new()
-		enemies_root.add_child(e)
-		e.spawn(kind, base_pos + off, path,
-			Waves.hp_scale(GameState.wave, _wave_opts()) * hp_mult, GameState.wave, swim)
-	Fx.flash(enemies_root, base_pos, Color(1.0, 0.55, 0.45), 0.55, 0.25)
-	Sound.play("place")
-	return n
-
 
 func _on_lives_changed(v: int) -> void:
 	if ui != null:
@@ -2537,7 +2301,7 @@ func _on_lives_changed(v: int) -> void:
 # ---------------------------------------------------------------- 主循环
 
 ## 路线箭头只是「准备阶段」的行进方向提示：开波后敌人自己会走，箭头留在路上反而挡视线。
-## 每帧同步一次（GameGrid 内部有变化才真的赋值），所以开波 / 收波 / 跳波 / 重开 / 结算
+## 每帧同步一次（GameGrid 内部有变化才真的赋值），所以开波 / 收波 / 重开 / 结算
 ## 都不需要额外的显隐调用，状态永远跟着 wave_active 走。
 func _refresh_flow_hint() -> void:
 	if grid != null:

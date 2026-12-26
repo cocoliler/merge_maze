@@ -567,7 +567,7 @@ func _draw_lava_stun(w: float, h: float) -> void:
 	var period := 4.2
 	var pt := fposmod(_t, period)
 	var k := pt / period
-	_label(10.0, 16.0, "能量爆发：眩晕 8 秒 · 小怪同晕 · 所有塔无视射程集火", 12, COL_TEXT)
+	_label(10.0, 16.0, "能量爆发：眩晕 %.0f 秒 · 小怪同晕 · 所有塔无视射程集火" % float(EnemyData.LAVA_BOSS_STUN_TIME), 12, COL_TEXT)
 	var lake := Vector2(w * 0.50, h * 0.68)
 	_ellipse(lake, 54.0, 14.0, Color(0.42, 0.13, 0.06, 0.95))
 	_ellipse(lake + Vector2(0.0, -2.0), 46.0, 9.0, Color(0.85, 0.35, 0.08, 0.5))
@@ -581,7 +581,7 @@ func _draw_lava_stun(w: float, h: float) -> void:
 	for i in range(2):
 		var ang := _t * 4.0 + float(i) * PI
 		_circle(boss + Vector2(cos(ang) * 13.0, -14.0 + sin(ang) * 3.0), 2.2, COL_GOLD)
-	_label(boss.x - 23.0, boss.y + 31.0, "眩晕 8s", 11, Color(0.68, 0.95, 1.0))
+	_label(boss.x - 23.0, boss.y + 31.0, "眩晕 %.0fs" % float(EnemyData.LAVA_BOSS_STUN_TIME), 11, Color(0.68, 0.95, 1.0))
 	var t1 := Vector2(w * 0.12, h * 0.84)
 	var t2 := Vector2(w * 0.88, h * 0.84)
 	_tower(t1, COL_TOWER)

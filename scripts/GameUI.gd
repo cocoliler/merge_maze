@@ -24,7 +24,6 @@ var btn_wave: Button
 var btn_fullscreen: Button
 var btn_speed: Button
 var btn_pause: Button
-var btn_quality: Button
 var pause_root: Control
 var shop_btns: Array = []
 var shop_name_lbls: Array = []
@@ -57,34 +56,6 @@ var btn_codex: Button
 var codex_root: Control
 var _was_paused_before_codex: bool = false
 var _codex_viewports: Array = []      # 图鉴里每个敌人一个 SubViewport（3D 模型预览）
-
-# 测试工具：跳到指定波次（方便直接测某个波次 / 首领）
-var btn_debug: Button
-var debug_root: Panel
-var debug_spin: SpinBox
-
-# 测试工具：上帝模式（F2）—— 左键点地图任意格直接刷怪
-## 面板开着的时候左键就是「出怪」，这样不需要额外的「已启用」状态，
-## 面板本身就是提示：看得见它，就知道左键在放怪。
-var btn_god: Button
-var god_root: Panel
-var god_kinds: Array = []              # Enemy.DATA 的键，顺序 = Kind 枚举顺序
-var god_idx: int = 0                   # 当前选中的敌人类型（god_kinds 的下标）
-var god_count: int = 1                 # 一次放几只
-var god_hp: float = 1.0                # 血量倍率（叠在波次成长上）
-var god_type_list: GridContainer       # 怪列表（每个按钮一种怪）
-var god_type_btns: Array = []          # 和 god_kinds 同下标
-var god_count_btns: Array = []
-var god_hp_btns: Array = []
-var god_crystal_btn: Button            # 水晶无敌开关（不扣生命）
-var _god_count_idx: int = 0
-var _god_hp_idx: int = 0
-
-# 开发用地图切换器（右上角按钮 / F1）
-var btn_map: Button
-var map_root: Control
-var map_list: VBoxContainer
-var _was_paused_before_map: bool = false
 
 var lbl_best: Label
 
@@ -135,13 +106,6 @@ var _popup_key: String = ""
 
 const POPUP_SIZE := Vector2(226, 98)
 const POPUP_HEIGHT := 2.7             # 面板锚在塔顶上方多少世界单位
-
-# --- 上帝模式面板：怪列表的列数 / 数量与血量档位 ---
-const GOD_COLUMNS := 4
-const GOD_COUNTS := [1, 3, 5, 10]
-const GOD_HPS := [1.0, 3.0, 10.0]
-const GOD_PICK_COLOR := Color(1.0, 0.86, 0.45)     # 当前选中项的文字色
-const GOD_IDLE_COLOR := Color(0.88, 0.92, 1.0)
 
 # --- 布局常量：集中管理，改一处即可联动（避免魔法数字散落各处） ---
 const HUD_LEFT := 16
@@ -237,8 +201,6 @@ func _build() -> void:
 	_build_fullscreen_btn()
 	_build_speed_pause_btns()
 	_build_hint()
-	_build_debug()
-	_build_god()
 	_build_codex()
 	_build_cards()
 	_build_mutations()
@@ -246,7 +208,6 @@ func _build() -> void:
 	_build_boss_intro()
 	_build_end()
 	_build_pause()
-	_build_map_switch()      # 放最后：切换器面板要盖在其他面板之上
 
 
 func _new_system_font(weight: int) -> Font:
@@ -416,7 +377,7 @@ func _build_boss_bar() -> void:
 
 
 ## 每帧同步顶部 boss 血条：血量比例 / 数值、能量或眩晕读数、普通 / 二阶段 / 眩晕配色。
-## 没有熔心之主（或上帝模式面板挡住顶部区域）时隐藏。
+## 没有熔心之主时隐藏。
 func _update_boss_bar() -> void:
 	if boss_bar_root == null:
 		return
@@ -425,7 +386,7 @@ func _update_boss_bar() -> void:
 		if b != null and is_instance_valid(b):
 			boss = b
 			break
-	if boss == null or (god_root != null and god_root.visible):
+	if boss == null:
 		if boss_bar_root.visible:
 			boss_bar_root.visible = false
 		return
@@ -1111,429 +1072,6 @@ func _hint_need_height(fs: int) -> float:
 		rows += maxi(1, ceili(float(n) / float(per_line)))
 	return pad + float(rows) * float(fs) * 1.5
 
-
-## 测试工具：右上角「跳波测试」按钮 + 指定波次面板。
-## 开发期验证某一波（比如直接跳到第 5 / 10 波看小首领 / 大首领）用，不影响正常流程。
-func _build_debug() -> void:
-	btn_debug = Button.new()
-	btn_debug.text = "跳波测试"
-	var dbg_bottom := _place_right_col(btn_debug, 4)
-	btn_debug.pressed.connect(_on_debug_pressed)
-	ui_root.add_child(btn_debug)
-
-	debug_root = Panel.new()
-	debug_root.anchor_left = 1.0
-	debug_root.anchor_right = 1.0
-	debug_root.anchor_top = 0.0
-	debug_root.anchor_bottom = 0.0
-	# 下方还给「地图切换」按钮（slot 5）留一行，面板整体再往下挪一格
-	var panel_top := dbg_bottom + RIGHT_BTN_GAP + RIGHT_BTN_HEIGHT + RIGHT_BTN_GAP
-	debug_root.offset_left = -320
-	debug_root.offset_top = panel_top
-	debug_root.offset_right = -SCREEN_MARGIN
-	debug_root.offset_bottom = panel_top + 304
-	debug_root.visible = false
-	_style_panel(debug_root)
-	ui_root.add_child(debug_root)
-
-	var vb := VBoxContainer.new()
-	_fill(vb, 14, 10, -14, -10)
-	vb.add_theme_constant_override("separation", 8)
-	debug_root.add_child(vb)
-
-	var title := Label.new()
-	title.text = "测试工具 · 跳波"
-	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
-	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(title)
-
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	vb.add_child(row)
-
-	var lbl := Label.new()
-	lbl.text = "目标波次"
-	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(lbl)
-
-	debug_spin = SpinBox.new()
-	debug_spin.min_value = 1
-	debug_spin.max_value = 30      # 再往上敌人数量会爆炸，测试没必要
-	debug_spin.step = 1
-	debug_spin.value = 5
-	debug_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(debug_spin)
-
-	var jump := Button.new()
-	jump.text = "跳到该波并开战"
-	jump.custom_minimum_size = Vector2(0, 36)
-	jump.pressed.connect(_on_debug_jump)
-	vb.add_child(jump)
-
-	var only := Button.new()
-	only.text = "仅设置波次（不开战）"
-	only.custom_minimum_size = Vector2(0, 30)
-	only.pressed.connect(_on_debug_set_wave)
-	vb.add_child(only)
-
-	var gold := Button.new()
-	gold.text = "测试金币 +1000"
-	gold.custom_minimum_size = Vector2(0, 30)
-	gold.pressed.connect(_on_debug_gold)
-	vb.add_child(gold)
-
-	var clear := Button.new()
-	clear.text = "一键清怪（结束本波）"
-	clear.custom_minimum_size = Vector2(0, 30)
-	clear.pressed.connect(_on_debug_clear)
-	vb.add_child(clear)
-
-	var close := Button.new()
-	close.text = "关闭"
-	close.custom_minimum_size = Vector2(0, 28)
-	close.pressed.connect(func(): debug_root.visible = false)
-	vb.add_child(close)
-
-
-## 测试工具：上帝模式（右上角按钮 / F2）。
-## 面板挂在**顶部正中**而不是右上角按钮列下方 —— 按钮列已经顶到屏幕底，放不下第二块；
-## 中间顶部这块一直空着，也正好不挡左右两侧的信息栏。
-## 怪的选项做成**列表**（而不是「点一下换一种」的循环按钮）：十几种怪循环一轮既费劲，
-## 也看不出到底有哪些。列表直接由 Enemy.DATA 生成，加新怪不用回来改这里。
-func _build_god() -> void:
-	btn_god = Button.new()
-	btn_god.text = "上帝模式 F2"
-	_place_right_col(btn_god, 6)
-	btn_god.pressed.connect(_on_god_pressed)
-	ui_root.add_child(btn_god)
-
-	god_root = Panel.new()
-	god_root.anchor_left = 0.5
-	god_root.anchor_right = 0.5
-	god_root.anchor_top = 0.0
-	god_root.anchor_bottom = 0.0
-	god_root.offset_left = -262
-	god_root.offset_right = 262
-	god_root.offset_top = 12
-	god_root.offset_bottom = 400        # 占位值，真实高度由 _fit_god_panel() 按内容算
-	god_root.visible = false
-	_style_panel(god_root)
-	ui_root.add_child(god_root)
-
-	var vb := VBoxContainer.new()
-	_fill(vb, 12, 8, -12, -8)
-	vb.add_theme_constant_override("separation", 6)
-	god_root.add_child(vb)
-
-	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 8)
-	vb.add_child(head)
-
-	var title := Label.new()
-	title.text = "上帝模式 · 左键点地图放怪"
-	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	head.add_child(title)
-
-	# 水晶无敌：开着的时候漏怪只记数、不扣生命 —— 压测后期波次时不用一直重开
-	god_crystal_btn = Button.new()
-	god_crystal_btn.text = "水晶无敌"
-	god_crystal_btn.toggle_mode = true
-	god_crystal_btn.custom_minimum_size = Vector2(96, 28)
-	god_crystal_btn.tooltip_text = "开着时：敌人漏进基地照常消失、照常记漏怪数，但不扣生命（换图 / 重开会自动关闭）"
-	god_crystal_btn.toggled.connect(_on_god_crystal_toggled)
-	head.add_child(god_crystal_btn)
-
-	var close := Button.new()
-	close.text = "关闭"
-	close.custom_minimum_size = Vector2(64, 28)
-	close.pressed.connect(_on_god_pressed)
-	head.add_child(close)
-
-	# 怪列表：点哪个就是哪个，选中的那个高亮
-	god_type_list = GridContainer.new()
-	god_type_list.columns = GOD_COLUMNS
-	god_type_list.add_theme_constant_override("h_separation", 6)
-	god_type_list.add_theme_constant_override("v_separation", 4)
-	vb.add_child(god_type_list)
-
-	god_kinds.clear()
-	god_type_btns.clear()
-	for k in Enemy.DATA.keys():
-		var d: Dictionary = Enemy.DATA[k]
-		var i := god_kinds.size()
-		god_kinds.append(int(k))
-		var b := Button.new()
-		# 首领前面加星：列表里一眼能认出是哪几档强度
-		b.text = "%s%s" % ["★" if _god_is_boss(int(k)) else "", str(d.get("name", "?"))]
-		b.tooltip_text = "HP %.0f · 速度 %.2f\n%s" % [
-			float(d.get("hp", 0.0)), float(d.get("speed", 0.0)), str(d.get("desc", ""))]
-		b.custom_minimum_size = Vector2(0, 28)
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.toggle_mode = true
-		b.pressed.connect(_on_god_type_pick.bind(i))
-		god_type_list.add_child(b)
-		god_type_btns.append(b)
-
-	god_count_btns.clear()
-	vb.add_child(_god_option_row("数量", GOD_COUNTS, _god_count_idx, god_count_btns, _on_god_count_pick))
-	god_hp_btns.clear()
-	vb.add_child(_god_option_row("血量", GOD_HPS, _god_hp_idx, god_hp_btns, _on_god_hp_pick))
-
-	var tip := Label.new()
-	# 这里**不能**用 AUTOWRAP：自动换行的 Label 在宽度还没确定时报出的最小高度
-	# 是「每个字一行」，会把面板撑到 1000+ 像素。手动分行，两行都短到放得下。
-	tip.text = "左键点地图放怪（水面 / 岩石 / 路线外都行）\n波间休整时刷的怪要等开波才会走"
-	tip.add_theme_color_override("font_color", Color(0.72, 0.78, 0.90))
-	tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(tip)
-
-	_fit_god_panel()
-	_refresh_god_ui()
-
-
-## 面板高度按内容撑开：怪的种类一变行数就变，写死高度迟早对不上
-func _fit_god_panel() -> void:
-	if god_root == null or god_root.get_child_count() == 0:
-		return
-	var vb := god_root.get_child(0) as Control
-	if vb == null:
-		return
-	god_root.offset_bottom = god_root.offset_top + vb.get_combined_minimum_size().y + 16.0
-
-
-func _god_is_boss(k: int) -> bool:
-	return k == Enemy.Kind.BOSS or k == Enemy.Kind.MINI_BOSS \
-		or k == Enemy.Kind.SNOWKING or k == Enemy.Kind.PINELORD \
-		or k == Enemy.Kind.VOLCANO_BOSS
-
-
-## 一行档位按钮（数量 / 血量）：每个按钮对应一个固定值，选中的高亮。
-## 和怪列表同一个理由 —— 轮换按钮看不出有哪几档、也看不出现在在第几档。
-func _god_option_row(label_text: String, opts: Array, cur: int, btns: Array, cb: Callable) -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	var l := Label.new()
-	l.text = label_text
-	l.custom_minimum_size = Vector2(44, 0)
-	l.add_theme_color_override("font_color", Color(0.72, 0.78, 0.90))
-	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(l)
-	for i in range(opts.size()):
-		var b := Button.new()
-		b.text = "×%d" % int(opts[i])
-		b.custom_minimum_size = Vector2(58, 26)
-		b.toggle_mode = true
-		b.button_pressed = (i == cur)
-		b.pressed.connect(cb.bind(i))
-		row.add_child(b)
-		btns.append(b)
-	return row
-
-
-func _on_god_pressed() -> void:
-	toggle_god()
-
-
-func toggle_god() -> void:
-	if god_root == null:
-		return
-	god_root.visible = not god_root.visible
-	# 每次打开都重算一次高度：字体 / 行数变化时不用重启就对齐
-	if god_root.visible:
-		_fit_god_panel()
-	Sound.play("click")
-	if god_root.visible and main != null:
-		# 进上帝模式先把建造模式退掉：否则一次左键既要放怪又要建塔
-		main.call("set_build_kind", -1)
-
-
-func god_visible() -> bool:
-	return god_root != null and god_root.visible
-
-
-## 当前面板选中的敌人类型（Enemy.Kind）
-func god_kind() -> int:
-	if god_kinds.is_empty():
-		return Enemy.Kind.GRUNT
-	return int(god_kinds[clampi(god_idx, 0, god_kinds.size() - 1)])
-
-
-func _on_god_type_pick(i: int) -> void:
-	Sound.play("click")
-	god_idx = clampi(i, 0, maxi(god_kinds.size() - 1, 0))
-	_refresh_god_ui()
-
-
-func _on_god_count_pick(i: int) -> void:
-	Sound.play("click")
-	_god_count_idx = clampi(i, 0, GOD_COUNTS.size() - 1)
-	god_count = int(GOD_COUNTS[_god_count_idx])
-	_refresh_god_ui()
-
-
-func _on_god_hp_pick(i: int) -> void:
-	Sound.play("click")
-	_god_hp_idx = clampi(i, 0, GOD_HPS.size() - 1)
-	god_hp = float(GOD_HPS[_god_hp_idx])
-	_refresh_god_ui()
-
-
-func _on_god_crystal_toggled(on: bool) -> void:
-	Sound.play("click")
-	GameState.crystal_invincible = on
-	_god_select(god_crystal_btn, on)
-	refresh()
-
-
-## 选中项高亮：按下底纹 + 文字色一起用 —— 默认主题的 pressed 底纹太淡，
-## 只看底纹几乎分辨不出当前选的是哪一种怪。
-func _refresh_god_ui() -> void:
-	for i in range(god_type_btns.size()):
-		_god_select(god_type_btns[i], i == god_idx)
-	if god_crystal_btn != null:
-		_god_select(god_crystal_btn, GameState.crystal_invincible)
-	for i in range(god_count_btns.size()):
-		_god_select(god_count_btns[i], i == _god_count_idx)
-	for i in range(god_hp_btns.size()):
-		_god_select(god_hp_btns[i], i == _god_hp_idx)
-
-
-func _god_select(b: Button, on: bool) -> void:
-	b.button_pressed = on
-	var col := GOD_PICK_COLOR if on else GOD_IDLE_COLOR
-	b.add_theme_color_override("font_color", col)
-	b.add_theme_color_override("font_pressed_color", col)
-	b.add_theme_color_override("font_hover_pressed_color", col)
-	b.add_theme_color_override("font_hover_color", Color(1.0, 0.95, 0.80))
-
-
-## 开发用地图切换器（右上角按钮 / F1）：列出 MapDefs 里的所有地图，点一下重载场景过去。
-## 纯开发工具，不做解锁限制 —— 任何一张图随时能进。
-func _build_map_switch() -> void:
-	btn_map = Button.new()
-	btn_map.text = "地图切换 F1"
-	_place_right_col(btn_map, 5)
-	btn_map.pressed.connect(_on_map_pressed)
-	ui_root.add_child(btn_map)
-
-	map_root = Control.new()
-	map_root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	map_root.mouse_filter = Control.MOUSE_FILTER_STOP
-	map_root.visible = false
-	ui_root.add_child(map_root)
-
-	var dim := ColorRect.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.0, 0.0, 0.0, 0.55)
-	map_root.add_child(dim)
-
-	var wrap := Panel.new()
-	wrap.anchor_left = 0.5
-	wrap.anchor_right = 0.5
-	wrap.anchor_top = 0.5
-	wrap.anchor_bottom = 0.5
-	wrap.offset_left = -330
-	wrap.offset_right = 330
-	wrap.offset_top = -220
-	wrap.offset_bottom = 220
-	_style_panel(wrap)
-	map_root.add_child(wrap)
-
-	var vb := VBoxContainer.new()
-	_fill(vb, 22, 20, -22, -20)
-	vb.add_theme_constant_override("separation", 10)
-	wrap.add_child(vb)
-
-	var title := Label.new()
-	title.text = "地图切换 · 开发用"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", Color(0.55, 0.92, 1.0))
-	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(title)
-
-	var sub := Label.new()
-	sub.text = "点一下立即切换（重载场景）。金币 / 生命按新开一局算，不继承；跳到后面的章节会自动补选前面章节缺的遗物。"
-	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_color_override("font_color", Color(0.72, 0.80, 0.90))
-	sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(sub)
-
-	map_list = VBoxContainer.new()
-	map_list.add_theme_constant_override("separation", 8)
-	map_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vb.add_child(map_list)
-
-	var close := Button.new()
-	close.text = "关闭 (F1)"
-	close.custom_minimum_size = Vector2(0, 40)
-	close.pressed.connect(func(): map_root.visible = false)
-	vb.add_child(close)
-
-
-## 重建地图列表：当前地图标「当前」（仍然可点 = 重新载入），其余直接切过去
-func _refresh_map_list() -> void:
-	if map_list == null:
-		return
-	for c in map_list.get_children():
-		map_list.remove_child(c)
-		c.queue_free()
-	var cur := ""
-	if main != null:
-		cur = str(main.get("map_id"))
-	if cur == "":
-		cur = MapDefs.DEFAULT_ID
-	for id in MapDefs.ids():
-		var d: Dictionary = MapDefs.get_map(id)
-		var b := Button.new()
-		var tag: String = "（当前 · 点击重载）" if id == cur else ""
-		b.text = "%s%s\n%s" % [str(d.get("name", id)), tag, str(d.get("desc", ""))]
-		b.custom_minimum_size = Vector2(0, 62)
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.tooltip_text = "地图 id: %s" % id
-		b.pressed.connect(_on_map_pick.bind(id))
-		map_list.add_child(b)
-
-
-func toggle_map_switch() -> void:
-	if map_root == null:
-		return
-	if map_root.visible:
-		_close_map_switch()
-		return
-	_refresh_map_list()
-	map_root.visible = true
-	# 面板打开时暂停战场（和暂停 / 图鉴一致），免得在挑地图的时候家被拆了
-	_was_paused_before_map = get_tree().paused
-	get_tree().paused = true
-	Sound.play("click")
-
-
-func _close_map_switch() -> void:
-	if map_root == null or not map_root.visible:
-		return
-	map_root.visible = false
-	get_tree().paused = _was_paused_before_map
-
-
-func map_switch_visible() -> bool:
-	return map_root != null and map_root.visible
-
-
-func _on_map_pressed() -> void:
-	toggle_map_switch()
-
-
-func _on_map_pick(id: String) -> void:
-	Sound.play("click")
-	_close_map_switch()
-	if main != null:
-		main.call("go_to_map", id)
-
-
 func _build_codex() -> void:
 	# 图鉴按钮（右上角按钮列最下方）
 	btn_codex = Button.new()
@@ -1612,27 +1150,12 @@ func _build_codex() -> void:
 
 
 ## 图鉴里的小 3D 预览：一个独立 SubViewport 里放归一化后的敌方模型。
-## 没有对应 GLB 时：有原画精灵（enemy_<后缀>.png）就显示精灵，否则回退成色块。
+## 模型选取顺序与 Enemy._build() 一致：先程序化 3D 造型（霜崽 / 雪人王 / 霜松 / 炎龙系 / 隐身怪），
+## 没有再找 res://models/enemies/enemy_<后缀>.glb，最后才回退原画精灵 / 色块。
 func _codex_preview(k: int, d: Dictionary) -> Control:
-	var model := ModelLib.instance_path("res://models/enemies/enemy_%s.glb" % _codex_suffix(k))
-	# 霜崽 / 雪人王没有 GLB：图鉴里直接用场上的程序化 3D 造型，而不是贴一张立绘
+	var model: Node3D = _codex_procedural_model(k)
 	if model == null:
-		if k == Enemy.Kind.SNOWKING:
-			model = SnowkingModel.build(1.0)
-		elif k == Enemy.Kind.FROSTLING:
-			model = FrostlingModel.build(1.0)
-		elif k == Enemy.Kind.PINELORD:
-			model = PineBossModel.build(1.0)
-		elif k == Enemy.Kind.HELLDEMON:
-			model = HellDemonModel.build(1.0)
-		elif k == Enemy.Kind.FIREIMP:
-			model = FireImpModel.build(1.0)
-		elif k == Enemy.Kind.MAGMAGOLEM:
-			model = MagmaGolemModel.build(1.0)
-		elif k == Enemy.Kind.FIREBAT:
-			model = FireBatModel.build(1.0)
-		elif k == Enemy.Kind.VOLCANO_BOSS:
-			model = LavaBossModel.build(1.0)
+		model = ModelLib.instance_path("res://models/enemies/enemy_%s.glb" % _codex_suffix(k))
 	if model == null:
 		var tex := TextureLib.get_texture("enemy_%s" % _codex_suffix(k))
 		if tex != null:
@@ -1709,6 +1232,31 @@ func _codex_preview(k: int, d: Dictionary) -> Control:
 	return vpc
 
 
+## 图鉴里使用程序化 3D 造型的敌人（与 Enemy._build() 的分支一一对应）。
+## 隐身怪虽然配置了 cloak 标记，也走 CloakModel，不能回落到通用小兵 GLB。
+func _codex_procedural_model(k: int) -> Node3D:
+	match k:
+		Enemy.Kind.FROSTLING:
+			return FrostlingModel.build(1.0)
+		Enemy.Kind.SNOWKING:
+			return SnowkingModel.build(1.0)
+		Enemy.Kind.PINELORD:
+			return PineBossModel.build(1.0)
+		Enemy.Kind.VOLCANO_BOSS:
+			return LavaBossModel.build(1.0)
+		Enemy.Kind.HELLDEMON:
+			return HellDemonModel.build(1.0)
+		Enemy.Kind.FIREIMP:
+			return FireImpModel.build(1.0)
+		Enemy.Kind.MAGMAGOLEM:
+			return MagmaGolemModel.build(1.0)
+		Enemy.Kind.FIREBAT:
+			return FireBatModel.build(1.0)
+		Enemy.Kind.CLOAK:
+			return CloakModel.build(1.0)
+	return null
+
+
 ## 敌人类型 → 模型文件名后缀（与 Enemy.slot_suffix 保持一致）
 func _codex_suffix(k: int) -> String:
 	match k:
@@ -1748,6 +1296,8 @@ func _codex_suffix(k: int) -> String:
 			return "firebat"
 		Enemy.Kind.VOLCANO_BOSS:
 			return "volcanoboss"
+		Enemy.Kind.CLOAK:
+			return "cloak"
 		_:
 			return "grunt"
 
@@ -1812,41 +1362,6 @@ func _on_codex_pressed() -> void:
 func _on_codex_close() -> void:
 	Sound.play("click")
 	_close_codex()
-
-
-# ---------------------------------------------------------------- 测试工具回调
-
-func _on_debug_pressed() -> void:
-	Sound.play("click")
-	debug_root.visible = not debug_root.visible
-	if debug_root.visible:
-		debug_spin.value = clampi(GameState.wave + 1, 1, 999)
-
-
-func _on_debug_jump() -> void:
-	Sound.play("click")
-	debug_root.visible = false
-	if main != null:
-		main.call("debug_jump_wave", int(debug_spin.value))
-
-
-func _on_debug_set_wave() -> void:
-	Sound.play("click")
-	debug_root.visible = false
-	if main != null:
-		main.call("debug_set_wave", int(debug_spin.value))
-
-
-func _on_debug_gold() -> void:
-	Sound.play("click")
-	GameState.add_gold(1000)
-
-
-func _on_debug_clear() -> void:
-	Sound.play("click")
-	if main != null:
-		main.call("debug_clear_enemies")
-
 
 func codex_visible() -> bool:
 	return codex_root != null and codex_root.visible
@@ -2473,8 +1988,8 @@ func _build_pause() -> void:
 	wrap.anchor_bottom = 0.5
 	wrap.offset_left = -220
 	wrap.offset_right = 220
-	wrap.offset_top = -235
-	wrap.offset_bottom = 235
+	wrap.offset_top = -170
+	wrap.offset_bottom = 170
 	_style_panel(wrap)
 	pause_root.add_child(wrap)
 
@@ -2499,7 +2014,7 @@ func _build_pause() -> void:
 	var restart := Button.new()
 	restart.text = "重新开始"
 	restart.custom_minimum_size = Vector2(0, 56)
-	restart.pressed.connect(_on_restart)
+	restart.pressed.connect(_on_restart_map)
 	vb.add_child(restart)
 
 	var save_quit := Button.new()
@@ -2507,13 +2022,6 @@ func _build_pause() -> void:
 	save_quit.custom_minimum_size = Vector2(0, 56)
 	save_quit.pressed.connect(_on_save_and_quit)
 	vb.add_child(save_quit)
-
-	# 画质档：卡到整台电脑都发涩的时候，这里直接把阴影 / 特效 / 3D 分辨率降下来
-	btn_quality = Button.new()
-	btn_quality.custom_minimum_size = Vector2(0, 56)
-	btn_quality.pressed.connect(_on_quality_pressed)
-	vb.add_child(btn_quality)
-	update_quality_text(0)
 
 # ---------------------------------------------------------------- 刷新
 
@@ -2525,9 +2033,7 @@ func refresh() -> void:
 	if map_short != "":
 		map_short += " · "
 	lbl_wave.text = "%s波次  %d / %d" % [map_short, GameState.wave, Waves.TOTAL]
-	# 水晶无敌时给个常驻标记：面板关掉以后也要一眼看出现在扣不扣血
-	lbl_lives.text = "生命  %d%s" % [
-		GameState.lives, "  ∞ 无敌" if GameState.crystal_invincible else ""]
+	lbl_lives.text = "生命  %d" % GameState.lives
 	lbl_gold.text = "%d" % GameState.gold
 	lbl_best.text = "最高  %d 波" % GameState.best_wave
 
@@ -2875,7 +2381,6 @@ func _popup_blocked() -> bool:
 		or (boss_intro_root != null and boss_intro_root.visible) \
 		or (end_root != null and end_root.visible) \
 		or (wave_result_root != null and wave_result_root.visible) \
-		or (map_root != null and map_root.visible) \
 		or (pause_root != null and pause_root.visible)
 
 
@@ -3030,7 +2535,13 @@ func show_end(win: bool) -> void:
 	else:
 		end_title.text = "水晶熄灭"
 		end_title.add_theme_color_override("font_color", Color(1.0, 0.45, 0.45))
-		end_sub.text = "在第 %d 波倒下 —— 永夜吞没了%s。\n再试一次吧。" % [GameState.wave, MapDefs.short_of(str(main.get("map_id")) if main != null else "")]
+		var cur_id := str(main.get("map_id")) if main != null else MapDefs.DEFAULT_ID
+		var first_id := first_map_id()
+		var tail := "再试一次吧。"
+		if MapDefs.resolve_id(cur_id) != first_id:
+			# 失败后「重新开始」会回到第一关，这里明确告诉玩家，免得以为会原地重开当前章
+			tail = "重新开始将回到第一关「%s」，再战一次吧。" % MapDefs.short_of(first_id)
+		end_sub.text = "在第 %d 波倒下 —— 永夜吞没了%s。\n%s" % [GameState.wave, MapDefs.short_of(cur_id), tail]
 	end_root.visible = true
 
 
@@ -3107,14 +2618,35 @@ func _on_card_picked(id: String) -> void:
 	Sound.play("click")
 
 
+## 第一关的地图 id：MapDefs.ids() 按 order 排好，第一项就是第一关（裂谷）
+func first_map_id() -> String:
+	var order := MapDefs.ids()
+	return order[0] if order.size() > 0 else MapDefs.DEFAULT_ID
+
+
+## 结算面板（失败 / 通关）的「重新开始」：整轮从头来，固定回到第一关。
+## 失败时如果原地重开第二 / 三章，遗物已被 GameState.reset() 清空，等于空手面对更高血量的敌人；
+## 通关后重新开始也理应回到第一关重新打起。
 func _on_restart() -> void:
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	GameState.reset()
 	GameState.clear_run_save()
-	GameState.pending_relic_picks = 0
-	# 重开当前地图：场景文件里不存地图 id，必须把当前图写回 pending_id，
-	# 否则 reload 后会掉回默认地图（第二张图重开会莫名其妙回到裂谷）
+	GameState.carried_buffs = {}
+	GameState.carried_cards = {}
+	MapDefs.pending_id = first_map_id()
+	get_tree().reload_current_scene()
+
+
+## 暂停面板的「重新开始」：中途重开当前地图（保留原行为，不回到第一关）。
+## 场景文件里不存地图 id，必须把当前图写回 pending_id，否则 reload 后会掉回默认地图。
+func _on_restart_map() -> void:
+	get_tree().paused = false
+	Engine.time_scale = 1.0
+	GameState.reset()
+	GameState.clear_run_save()
+	GameState.carried_buffs = {}
+	GameState.carried_cards = {}
 	if main != null:
 		MapDefs.pending_id = str(main.get("map_id"))
 	get_tree().reload_current_scene()
@@ -3136,20 +2668,6 @@ func _on_resume_pressed() -> void:
 	Sound.play("click")
 	if main != null:
 		main.call("toggle_pause")
-
-
-## 暂停面板的「画质」按钮：高 → 中 → 低 循环。选择由 Main 负责应用并存进存档。
-func _on_quality_pressed() -> void:
-	Sound.play("click")
-	if main != null:
-		main.call("cycle_quality_preset")
-
-
-func update_quality_text(base: int) -> void:
-	if btn_quality == null:
-		return
-	var names := ["高（144 帧·阴影开）", "中（60 帧·关阴影）", "低（30 帧·最低画质）"]
-	btn_quality.text = "画质：%s" % names[clampi(base, 0, 2)]
 
 
 ## 暂停面板「保存并返回主界面」：保存这一局后回标题页（不是退出到桌面）

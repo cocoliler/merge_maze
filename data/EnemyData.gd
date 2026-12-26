@@ -202,5 +202,5 @@ const DATA := {
 	# 造型参照用户给的火蝠原画：橙红蝠魔、奶白弯角、黄绿发光眼、展开的蝙蝠翼、下垂的带爪前肢。
 	# 它不从出怪点走：从中央熔岩湖岸破浆而出（喷发见 scripts/LavaEruption.gd），再直线飞向基地。
 	# size 1.00：模型高 ≈1.32×size → 实测身高 ≈1.32（翼展 ≈3.2），飞起来还有 0.3 的高度偏移。
-	Kind.FIREBAT: {"name": "火翼蝠魔", "hp": 90.0, "speed": 1.75, "reward": 28, "color": Color(0.95, 0.32, 0.06), "size": 1.00, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的飞行辅助：从中央熔岩湖里破浆而出，再直线飞向基地；移动偏慢、血薄，优先点掉免得漏进水晶"},
+	Kind.FIREBAT: {"name": "火翼蝠魔", "hp": 70.0, "speed": 1.55, "reward": 28, "color": Color(0.95, 0.32, 0.06), "size": 1.00, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的飞行辅助：从中央熔岩湖里破浆而出，再直线飞向基地；移动偏慢、血薄，优先点掉免得漏进水晶"},
 }

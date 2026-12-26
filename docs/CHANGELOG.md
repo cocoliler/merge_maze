@@ -5,6 +5,263 @@
 
 ---
 
+## 2026-12-26（二十四）删除开发者模式（编辑器与导出包一致），重新导出正式版
+
+**反馈**：「先删除开发者模式然后导出文件」。
+
+**背景**：（十九）把「跳波测试 / 地图切换 F1 / 上帝模式 F2（含补选遗物链路）」找回并用 `GameUI.dev_enabled()` 门控，只在编辑器运行时启用。本次把这套开发者模式整块删除（连同 `dev_enabled()` 门控本身），编辑器运行版本与导出包行为完全一致。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameUI.gd` | 删除 `static var _dev_cache` 与 `static func dev_enabled()`；删除变量 `btn_debug / debug_root / debug_spin`、`btn_god / god_root / god_kinds / god_idx / god_count / god_hp / god_type_list / god_type_btns / god_count_btns / god_hp_btns / god_crystal_btn / _god_count_idx / _god_hp_idx`、`btn_map / map_root / map_list / _was_paused_before_map` 与常量 `GOD_COLUMNS / GOD_COUNTS / GOD_HPS / GOD_PICK_COLOR / GOD_IDLE_COLOR`；`_build()` 去掉两处 `if dev_enabled(): ...`（不再构建跳波测试 / 上帝模式 / 地图切换按钮与面板）；整段删除 `_build_debug()`、`_build_god()`、`_fit_god_panel()`、`_god_is_boss()`、`_god_option_row()`、`_on_god_*`、`toggle_god()`、`god_visible()`、`god_kind()`、`_refresh_god_ui()`、`_god_select()`、`_build_map_switch()`、`_refresh_map_list()`、`toggle_map_switch()`、`_close_map_switch()`、`map_switch_visible()`、`_on_map_pressed()`、`_on_map_pick()`、`_on_debug_*`；`refresh()` 生命行恢复为 `"生命  %d"`；`_update_boss_bar()` 恢复 `if boss == null:`；`_popup_blocked()` 去掉 `map_root`；`_on_restart() / _on_restart_map()` 去掉 `GameState.pending_relic_picks = 0` | 右上角按钮列只保留全屏 / 暂停 / 倍速 / 图鉴（槽位 0~3）；保留（十八）的 `first_map_id()` / 结算重开回第一关 / 暂停重开当前图 |
+| `scripts/Main.gd` | 删除 `_backfill_picks_left / _backfill_total` 与 `_ready()` 补选入口、`choose_card()` 补选递减段、`_offer_backfill_card()`、`_expected_relics_before()`、`_owned_relic_count()`、`go_to_map()` 的 `pending_relic_picks` 计算；`_unhandled_input` 删除 ESC 关闭地图切换 / 上帝面板分支与 `KEY_F1` / `KEY_F2`；`_on_left_press()` 删除上帝模式左键刷怪分支；整段删除 `debug_jump_wave / debug_set_wave / _debug_prepare / debug_clear_enemies / _debug_clear_units / debug_spawn_at` | 补选遗物只服务于地图切换器，随切换器一起清理；`--soak` 压测保持原样（`GameState.soak_invincible` + `set_wave(19)` + `start_wave(true)`） |
+| `scripts/GameState.gd` | 删除 `crystal_invincible` 与 `pending_relic_picks`；`reset()` 只清 `soak_invincible`；`lose_life()` 只判断 `if soak_invincible: return` | 去掉上帝模式依赖，压测不扣血能力保留；存档逻辑（`save_path / _resolve_save_path / _write_cfg`，编辑器工程根目录 / 导出包 exe 同目录）不变 |
+| `README.md` | 操作表删除「开发者工具（仅编辑器运行版本）」一行；多地图小节开发说明改为「游戏内不提供地图切换 / 跳波 / 上帝模式等开发者工具（编辑器运行版本与导出包一致）」 | 文档与当前行为一致 |
+
+**验证**
+
+- `smoke_test.tscn` → `SMOKE RESULT = PASS`；`GameUI.gd / Main.gd / GameState.gd` Lint 无诊断；全仓 grep `dev_enabled / _dev_cache / crystal_invincible / pending_relic_picks / debug_jump_wave / debug_spawn_at / toggle_god / toggle_map_switch / --no-dev` 无残留引用。
+- 已重新导出 `build/LastCrystal.exe` 并覆盖 `F:/Last Crystal/LastCrystal.exe`；导出版 `--headless --quit` 自检通过，自检产生的 `perf.log` 已清理。本次导出包含：熔心之主眩晕 7 秒（（二十三））、火翼蝠魔 hp 70 / speed 1.55（（二十））、存档写在 exe 同目录（（二十二））。
+
+---
+
+## 2026-12-26（二十三）编辑器版本：熔心之主眩晕时间改回 7 秒；存档改到工程根目录 `save.cfg`
+
+**反馈**：「把编辑器里的第三张boss的眩晕时间改回来吧，然后编辑器版本的存档也改成放在同一目录下」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `data/EnemyData.gd` `LAVA_BOSS_STUN_TIME` | 5.0 → **7.0**（恢复（二十一）之前的值） | 编辑器运行版本熔心之主的水晶能量爆发眩晕窗口回到 7 秒；`BossSkillDemo.gd` 示意图与 `GameUI` 首领介绍页都读常量，自动显示 7 秒 |
+| `scripts/GameState.gd` `_resolve_save_path()` | 编辑器运行版本不再写 `user://save.cfg`，改为工程根目录 `ProjectSettings.globalize_path("res://")/save.cfg`（即 `f:/godot111/merge_maze_td/save.cfg`，与 `project.godot` 同级）；导出包不变（exe 同目录）；首次在新位置启动时把旧 `user://save.cfg` 按字节整份复制过去；目录不可写仍由 `_write_cfg()` 回退 `user://save.cfg` | 编辑器运行 / 导出包都把存档放在「游戏同目录」；旧存档自动迁移，进度不丢 |
+| `.gitignore` | 新增忽略 `save.cfg` | 编辑器版本存档现在位于工程根目录，个人进度不入库 |
+| `README.md` | 存档行与排行榜条目改为：导出包 exe 同目录、编辑器运行工程根目录、不可写回退 `user://`、旧存档自动迁移 | 文档同步 |
+
+**说明**：本次**没有重新导出**（用户只要求改编辑器版本）。`build/LastCrystal.exe` 仍是 17:32 导出的那一份（眩晕 5 秒）；`F:/Last Crystal/` 目录当前为空。之后要把导出版同步成 7 秒或重新分发时再重导即可。
+
+**验证**
+
+- 临时无头探针（已删除）：`editor=true`、`GameState.save_path=F:/godot111/merge_maze_td/save.cfg`、`project_save_exists=true size=651`、`has_saved_run=true`、`EnemyData.LAVA_BOSS_STUN_TIME=7.0`。
+- 迁移校验：工程根目录 `save.cfg` 与迁移前 `user://save.cfg` 逐字节一致（`cmp` 通过，内容为最高 10 波 + 炎龙洞穴第 0 波）；`git status` 不再列出 `save.cfg`（已忽略）。
+- `smoke_test.tscn` → `SMOKE RESULT = PASS`；`EnemyData.gd / GameState.gd / BossSkillDemo.gd` Lint 无诊断；编辑器二进制窗口模式可正常启动到标题页（8 秒后由测试超时关闭）。
+
+---
+
+## 2026-12-26（二十二）存档改到 exe 同目录（绿色便携），旧 `user://` 存档自动迁移
+
+**反馈**：「存档的位置改成跟exe同一个目录下」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameState.gd` | 新增 `const SAVE_FILE := "save.cfg"` 与 `var save_path`；`_init()` 调 `_resolve_save_path()`：编辑器运行（`OS.has_feature("editor")`）→ `user://save.cfg`（见（二十三）已改为工程根目录 `save.cfg`），导出包 → `OS.get_executable_path().get_base_dir().path_join("save.cfg")`；新位置还没有存档而旧位置 `user://save.cfg` 有时，把旧文件按字节整份复制过去；`load_save()` / `read_run_save()` 改读 `save_path`；`_patch_save()` / `clear_run_save()` 改走新 `_write_cfg(cf)`，保存失败且当前不是回退路径时把 `save_path` 切回 `user://save.cfg` 再写一次 | 导出包的金币 / 最高波次 / 局内进度 / 放弃存档都写 exe 旁边的 `save.cfg`，整个文件夹拷到别的电脑或移动硬盘也能接着玩；旧版本存档自动搬过来，老进度不丢 |
+| `README.md` | 操作表的存档行与「后续可做」的排行榜条目改为说明 exe 同目录 `save.cfg`（含编辑器运行 / 回退 / 迁移规则） | 文档同步 |
+
+**踩坑 / 设计**
+
+- 编辑器运行时不能用 `OS.get_executable_path()` 定目录（那是 Godot 编辑器自己的目录），所以按 `OS.has_feature("editor")` 分流：编辑器版本继续写 `user://save.cfg`，不往工程目录里丢一个 `save.cfg`；只有导出包才写到 exe 旁。
+- 旧存档迁移只在新位置还没有 `save.cfg` 时做一次，复制而不是移动（旧文件留在原处当备份）；复制失败（目录不可写）时照旧用 `user://save.cfg`。
+- 目录不可写（例如装进 `Program Files`）没有单独探测文件，而是等 `ConfigFile.save()` 返回非 `OK` 时整体退回 `user://save.cfg`，这次运行后续读写统一走回退路径。
+- 导出包 `--headless --quit` 自检会在 exe 旁真的生成 `save.cfg` 与 `perf.log`：`perf.log` 已删；留在 `F:/Last Crystal/save.cfg` 的是从旧 `user://save.cfg` 迁移来的内容（`best_wave=10`、裂谷第 0 波）。
+
+**验证**
+
+- 编辑器运行（临时无头探针，已删除）：`editor=true path=user://save.cfg has_run=true`，编辑器版本位置不变。
+- 导出包迁移测试：把 `user://save.cfg` 的 `best_wave` 临时改成 7 → 删掉 `F:/Last Crystal/save.cfg` → 运行 `F:/Last Crystal/LastCrystal.exe --headless --quit` → `F:/Last Crystal/save.cfg` 出现，`best_wave=7` 且 `[run]` 快照是启动时新写入的 `rift` 第 0 波（迁移 + 新位置写入都生效）；恢复原 `user://save.cfg` 后再删新存档重跑，`F:/Last Crystal/save.cfg` 内容为原存档（`best_wave=10`）。
+- `smoke_test.tscn` → `SMOKE RESULT = PASS`；`GameState.gd` Lint 无诊断。
+- **导出版本**：已重新导出 `build/LastCrystal.exe` 并覆盖 `F:/Last Crystal/LastCrystal.exe`（123,923,528 字节，17:29:49 / 17:29:50），导出版 `--headless --quit` 自检正常进入 `rift`。
+
+---
+
+## 2026-12-26（二十一）熔心之主眩晕时间缩短（7 秒 → 5 秒），首领机制示意图文案改为读取常量
+
+**反馈**：「第三张 boss 的眩晕时间过长」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `data/EnemyData.gd` `LAVA_BOSS_STUN_TIME` | 7.0 → **5.0**（−29%） | 熔心之主水晶能量爆发后的眩晕显形窗口（可被所有塔无视射程攻击的时段）不再拖沓；眩晕期间小怪同晕、倒计时见首领顶部读数与战斗提示，能量仍为击杀 65 只充满 |
+| `scripts/BossSkillDemo.gd` `_draw_lava_stun()` | 两处写死的「眩晕 8 秒 / 眩晕 8s」（旧数值遗留、与 7 秒已不符）改为 `"…%.0f 秒…" % float(EnemyData.LAVA_BOSS_STUN_TIME)` / `"眩晕 %.0fs"` | 介绍页动态示意图文案跟随常量，不再出现与实战不一致的秒数；`GameUI._boss_intro_data()` 的能量爆发说明本来就读常量，自动变成 5 秒 |
+
+**影响面**：`_volcano_stun_timer` 只在 `Enemy._enter_lava_stun()` 取值（`EnemyData.LAVA_BOSS_STUN_TIME`），其余眩晕相关逻辑（小怪同晕、眩晕结束清异常并恢复无敌、`LAVA_BOSS_RESUME_DELAY` 缓冲）不变。`EnemyData.DATA[VOLCANO_BOSS].desc`、`MapDefs` 炎龙洞穴提示均未写死秒数，无需改动。
+
+**验证**：`smoke_test.tscn` → `SMOKE RESULT = PASS`；`EnemyData.gd` / `BossSkillDemo.gd` Lint 无诊断；已重新导出 `build/LastCrystal.exe` 并覆盖 `F:/Last Crystal/LastCrystal.exe`（123,922,824 字节，导出版 `--headless --quit` 自检进入 `rift`、贴图加载正常，`perf.log` 已清理）。
+
+---
+
+## 2026-12-26（二十）火翼蝠魔再降血量与移速（hp 90 → 70，speed 1.75 → 1.55）
+
+**反馈**：「这个血量还是有点高，速度还是得再降低一点点」（附敌人图鉴里的火翼蝠魔条目：`生命 90 · 速度 1.75 · 奖励 28`）。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `data/EnemyData.gd` `Kind.FIREBAT` | `hp` 90 → **70**（−22%）、`speed` 1.75 → **1.55**（−11%）；`reward` 28 与 `desc`「移动偏慢、血薄」不变 | 上一次（十二）已从 110 / 2.05 降到 90 / 1.75，用户试玩后仍觉得偏肉、偏快；火翼蝠魔从熔岩湖直线飞向基地、无视地形且第 4 波起就出现，再降一档后更好点掉。图鉴 / 情报文字直接读 `Enemy.DATA`，自动同步为 `生命 70 · 速度 1.55` |
+| `scripts/Main.gd` 第 4 波破浆提示 | 「它飞得快、血薄」→「它移动偏慢、血薄」 | 与 `desc` 及当前速度口径一致 |
+
+**验证**：`smoke_test.tscn` → `SMOKE RESULT = PASS`；`EnemyData.gd` / `Main.gd` Lint 无诊断；已重新导出 `build/LastCrystal.exe` 并覆盖 `F:/Last Crystal/LastCrystal.exe`（123,922,744 字节，导出版 `--headless --quit` 自检进入 `rift`、贴图加载正常，`perf.log` 已清理）。
+
+---
+
+## 2026-12-26（十九）把开发者模式加回来 —— 仅编辑器运行版本启用，导出包保持干净
+
+**反馈**：「把编辑器版本的开发者模式加回来」。
+
+**背景**：（十三）为去掉右上角开发者按钮把「跳波测试 / 地图切换 F1 / 上帝模式 F2（含补选遗物链路）」整块删除后，测试首领、做海报、压测都只能另写临时探针。本次从 `HEAD`（`9e60ba5`）把三块功能原样找回，但用 `GameUI.dev_enabled()` 统一门控：只有从编辑器运行（`OS.has_feature("editor")`）才构建按钮、响应快捷键与调用调试接口，导出的正式包仍保持（十三）的干净界面。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameUI.gd` | 新增 `static func dev_enabled()`（缓存到 `static var _dev_cache`）：`OS.has_feature("editor") and not OS.get_cmdline_user_args().has("--no-dev")`；`_build()` 在 `dev_enabled()` 时依次调 `_build_debug()` / `_build_god()`（codex 前）与最后的 `_build_map_switch()` | feature tag 启动后不变，缓存避免每次点击 / 按键都解析命令行；导出包里三个按钮与三个面板根本不创建；`-- --no-dev` 可在编辑器二进制里强制关闭，用来模拟导出包验证正式包路径 |
+| `scripts/GameUI.gd` | 原样恢复三块开发者 UI 的全部变量 / 常量 / 函数：`btn_debug / debug_root / debug_spin`、`_build_debug()`；`btn_god / god_root / god_kinds / god_idx / god_count / god_hp / god_type_list / god_*_btns / god_crystal_btn / GOD_COLUMNS / GOD_COUNTS / GOD_HPS / GOD_PICK_COLOR / GOD_IDLE_COLOR`、`_build_god()`、`_fit_god_panel()`、`_god_is_boss()`、`_god_option_row()`、`toggle_god()`、`god_visible()`、`god_kind()`、`_on_god_*`、`_refresh_god_ui()`、`_god_select()`；`btn_map / map_root / map_list / _was_paused_before_map`、`_build_map_switch()`、`_refresh_map_list()`、`toggle_map_switch()`、`_close_map_switch()`、`map_switch_visible()`、`_on_map_pressed()`、`_on_map_pick()`；`_on_debug_pressed / _on_debug_jump / _on_debug_set_wave / _on_debug_gold / _on_debug_clear` | 槽位沿用旧值：全屏 0 / 暂停 1 / 速度 2 / 图鉴 3 / 跳波测试 4 / 地图切换 5 / 上帝模式 6 |
+| `scripts/GameUI.gd` | `refresh()` 生命行恢复 `"生命  %d%s"`（`crystal_invincible` 时追加 `  ∞ 无敌`）；`_update_boss_bar()` 恢复 `or (god_root != null and god_root.visible)`；`_popup_blocked()` 恢复 `map_root`；`toggle_god / toggle_map_switch / _on_debug_*` 开头加 `dev_enabled()` 防御；`_on_restart() / _on_restart_map()` 加 `GameState.pending_relic_picks = 0` | 上帝面板开着时顶部 boss 血条让位；地图切换面板算模态（滚轮不缩放地图）；保留（十八）结算重开固定回第一关与暂停面板重开当前图的逻辑 |
+| `scripts/GameState.gd` | 恢复 `crystal_invincible`（上帝模式水晶无敌）与 `pending_relic_picks`（不随 `reset()` 清空）；保留 `soak_invincible`，`lose_life()` 改为 `if soak_invincible or crystal_invincible: return`，`reset()` 两者都清零 | `--soak` 压测要在导出包跑，不能和上帝模式的开关合并；两个无敌语义相同、互不干扰 |
+| `scripts/Main.gd` | 恢复 `_ready()` 补选入口（`_backfill_picks_left / _backfill_total` 取 `GameState.pending_relic_picks` 后清零并 `call_deferred("_offer_backfill_card")`）、`choose_card()` 补选递减段、`_offer_backfill_card()`、`_expected_relics_before()`、`_owned_relic_count()`、`go_to_map()` 的 `pending_relic_picks` 计算；`_unhandled_input` 恢复 ESC 先关地图切换 / 上帝面板与 `KEY_F1` / `KEY_F2`；`_on_left_press()` 恢复上帝模式左键刷怪分支（先于建造 / 选中，不进平移）；恢复 `debug_jump_wave / debug_set_wave / _debug_prepare / debug_clear_enemies / _debug_clear_units / debug_spawn_at` | `_ready()` 补选入口与 `go_to_map()` 的补选计算用 `GameUI.dev_enabled()` 门控；F1 / F2、刷怪分支与 `debug_*` 开头同样门控，导出包不响应；`_start_soak()` 保持现状（`soak_invincible` + `set_wave(19)` + `start_wave(true)`）不动 |
+| `README.md` | 操作表新增「开发者工具（仅编辑器运行版本）」一行；「多地图」小节的开发说明改为介绍三件套与 `dev_enabled()` 门控 / `-- --no-dev` | 文档与当前行为一致 |
+
+**踩坑**
+
+- **压测与上帝模式的无敌必须分开**：`--soak` 是给导出版本用的，如果上帝模式直接复用 / 改名回 `crystal_invincible`，导出包的压测就不成立了；所以两个字段并存，`lose_life()` 取或。
+- **`dev_enabled()` 不写死成常量**：`OS.has_feature("editor")` 只能在运行时判断；缓存到 `static var` 后每条输入路径只是一次整数比较。
+- **导出包验证方式**：正式包无法注入探针场景，因此加一个只影响编辑器用户的 `-- --no-dev` 参数强制关闭开发者模式，让同一份探针脚本能分别跑「编辑器」与「模拟导出包」两条路径。
+- **跳波测试面板位置**：旧版 `debug_root` 顶边与槽位 6「上帝模式 F2」按钮同高（面板标题左对齐不冲突，按钮压在面板右上角），这是 `HEAD` 原有布局，未改动。
+
+**验证**
+
+- 临时无头探针（已删除）两条路径全部 PASS：
+  - 编辑器（`--headless --scene res://_tmp_dev_probe.tscn`）：`has_feature("editor")=true`、`dev_enabled()=true`；三块 UI 构建且按钮文案为「跳波测试 / 上帝模式 F2 / 地图切换 F1」；`debug_set_wave(5)` → `wave=4` 未开战；`debug_jump_wave(5)` → `wave=5` 开战且队列 41 只；`debug_jump_wave(10)` 不弹首领介绍页；`debug_clear_enemies()` 清空场上敌人与本波队列；F2 打开上帝面板（默认小兵 ×1 / ×1），切「×3」「IDX 1」生效；水晶无敌后 `lose_life(3)` 生命 20 → 20、HUD 显示「生命  20  ∞ 无敌」、关掉后恢复；`debug_spawn_at` 生成 3 只；ESC 关上帝面板且不触发暂停；F1 打开地图切换并暂停、列表 3 项、ESC 关闭并恢复；`go_to_map("frost")` 后 `pending_relic_picks=2`，新场景补选面板依次显示「补选遗物（还差 2 张）→ 还差 1 张 → 关闭」，共拿到 2 张遗物。
+  - 模拟导出包（追加 `-- --no-dev`）：`dev_enabled()=false`；`btn_debug / debug_root / debug_spin / btn_god / god_root / god_crystal_btn / btn_map / map_root / map_list` 全为 `null`；F1 / F2 被忽略；`debug_jump_wave / debug_set_wave / debug_spawn_at / debug_clear_enemies / toggle_god / toggle_map_switch` 全部 no-op；暂停面板正常；`go_to_map("frost")` 不写 `pending_relic_picks`（保持 0）、新场景不弹补选卡、无开发者控件。
+- 真实渲染截图（1600×900，已删除）：右上角 7 键（全屏 / 暂停 / 速度 / 图鉴 / 跳波测试 / 地图切换 / 上帝模式）完整不重叠；上帝模式面板 19 种怪 + 数量 / 血量档位 + 水晶无敌 + 关闭完整显示；地图切换面板 3 张地图（裂谷 / 霜渊 / 炎龙洞穴）+ 关闭按钮完整；跳波测试面板完整显示。
+- `smoke_test.tscn` → `SMOKE RESULT = PASS`；`GameUI.gd / Main.gd / GameState.gd` Lint 无诊断；探针产生的 `perf.log` 已删除。探针运行写入过本机 `user://save.cfg`（关卡内快照），现保留为 `最高 10 波` + `裂谷 第 0 波` 的初始状态。
+- **导出版本**：已用本条目代码重新导出 `build/LastCrystal.exe` 并覆盖 `F:/Last Crystal/LastCrystal.exe`（内嵌 PCK 单文件，123,922,728 字节）；导出版 `--headless --quit` 自检通过（进入 `rift` 地图、贴图列表正常加载），自检产生的 `perf.log` 已清理。导出包内 `OS.has_feature("editor")` 为 false，不显示任何开发者按钮，F1 / F2 不响应。
+
+---
+
+## 2026-12-26（十八）游戏内失败后「重新开始」回到第一关
+
+**背景**：在第二 / 三章（霜渊 / 炎龙洞穴）失败后点结算面板的「重新开始」，原来会原地重开当前章节；但 `GameState.reset()` 已清空跨关遗物，等于空手面对 1.40 / 1.76 倍血量的章节，与「从裂谷一路打到熔心」的推进设计相悖。用户要求失败后重新开始回到第一关。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameUI.gd` | 新增 `first_map_id()`（取 `MapDefs.ids()[0]`，即按 `order` 排的第一关「裂谷」，列表为空回退 `MapDefs.DEFAULT_ID`）；`_on_restart()` 改为把 `MapDefs.pending_id` 设为第一关、清空 `carried_buffs / carried_cards` 后 `reload_current_scene()` | 结算面板（失败 / 通关）的「重新开始」统一从第一关重打整轮；通关后重开同样回到第一关 |
+| `scripts/GameUI.gd` | 暂停面板的「重新开始」改接新处理 `_on_restart_map()`（原逻辑：把当前 `map_id` 写回 `pending_id` 后重载场景） | 保留「暂停中途重开当前地图」的旧行为，只改结算后的重开 |
+| `scripts/GameUI.gd` `show_end(false)` | 失败副标题在非第一关时改为「…永夜吞没了霜渊。\n重新开始将回到第一关「裂谷」，再战一次吧。」；在第一关仍是「再试一次吧。」 | 避免玩家点「重新开始」后被送回第一关却毫无预期 |
+| `README.md` | 操作 / 流程表新增「结算面板重新开始」一行 | 文档同步 |
+
+**验证**：临时探针（headless，`--scene res://_tmp_restart_probe.tscn`，分 4 个阶段借 `reload_current_scene` 跨场景重载）全部 PASS：A) 霜渊失败 → 结算弹「水晶熄灭」且文案含第一关提示 → `_on_restart()` 后 `pending_id=rift`、`wave=0 / lives=20 / gold=400`，重载 Main 后 `map_id=rift`；B) 炎龙通关 `show_end(true)` 后 `_on_restart()` 同样回到 `rift`；C) 霜渊暂停面板 `_on_restart_map()` 后仍在 `frost`。`smoke_test.tscn` → `SMOKE RESULT = PASS`；`GameUI.gd` Lint 无诊断；探针前后按字节备份还原了 `user://save.cfg`。
+
+**导出版本**：已用本条目代码重新导出 `build/LastCrystal.exe` 与 `F:/Last Crystal/LastCrystal.exe`（内嵌 PCK 单文件，123,910,168 字节），导出包 `--headless --quit` 自检通过（进入 `rift` 地图、贴图加载正常），自检产生的 `perf.log` 已清理。
+
+---
+
+## 2026-12-26（十七）制作单张 16:9 整合版游戏宣传海报（实机画面 + 排版，输出到 `docs/poster/poster_1920x1080.png`）
+
+**背景**：用户需要 16:9 宽高比的宣传海报，要求「不能全是 AI 生成，要包含游戏特色」。竖版 `poster.png` 是 AI 像素海报，不适合直接裁成 16:9；改为用**真实游戏渲染画面**做底图，再用 Pillow 做海报化排版。先拆成「主视觉 / 三张战场 / 玩法特色」三张，用户要求合并成一张，最终交付**单张整合版**（旧三张已删除）；最后按「宣传用」定位再排一版：主视觉隐去游戏内辅助 UI，补上卖点数字胶囊、画面标注与行动号召按钮。
+
+**产出**：`docs/poster/poster_1920x1080.png`（1920×1080，严格 16:9，RGB）
+
+| 区域 | 内容 | 画面来源（均为真实游戏画面 / 实机界面） |
+| --- | --- | --- |
+| 上半主视觉（y 0~720） | 标题 Logo + 左侧六条卖点（七系防御塔 / 满级三选一变异 / 元素联动 / 三张战场·十波蚀潮 / 遗物三选一跨关保留 / 敌人图鉴 19 种）+ 右上角金色描边胶囊「实机画面 · 炎龙洞穴 · 第 10 波『熔心之主』」 | 炎龙洞穴第 10 波熔心之主首领战实机帧（**无战吼横幅、无辅助 UI**：只保留顶部首领血条与首领头顶能量读数；左右两路闪电光束 + 成群小怪；裁去底部商店条） |
+| 下半信息带（y 720~1080） | 四张 16:9 实机嵌图（368×207）+ 单行图注；底行五个卖点数字胶囊（3 张战场 / 10 波蚀潮 / 5 大首领 / 7 系防御塔 / 19 种敌人）+「像素风 2.5D 固定路线塔防 · PC」+ 金色行动号召按钮「立即开局 · 从裂谷打起」（文案与 `poster.png` 一致） | ① 裂谷 · 守誓台（第 9 波战斗，无辅助 UI）② 霜渊 · 永冻湖（第 9 波战斗，无辅助 UI）③ 满级三选一变异（闪电塔 Lv.3 面板）④ 熔心之主 · 战前须知（首领机制介绍页） |
+
+**做法与踩坑**
+
+- **截图必须非 headless**：`--path . --scene res://_tmp_promo_shot.tscn` 窗口模式运行，探针里 `get_window().size = Vector2i(1920, 1080)`，`await RenderingServer.frame_post_draw` 后 `get_viewport().get_texture().get_image().save_png(...)`；无头模式拿不到真实渲染帧。
+- **摆拍战斗**：探针手动 `MapDefs.pending_id = id` 后实例化 `Main.tscn`（不通过 `go_to_map`，避免切场景把探针自己释放掉），`GameState.set_wave(8)` / `set_wave(9)` 让七系塔全部解锁并进入第 9 / 第 10 波，`main._place_tower(kind, slot)` 布塔，`t.level_up()` / `t.apply_mutation(id)` 直接满级变异，`main.start_wave(true)` 跳过首领介绍页直接开波；`GameState.soak_invincible = true` 保证摆拍期间水晶不会被打爆。
+- **踩坑 1（敌人全死在出生点）**：第一版把 10+ 座 Lv.2/Lv.3 变异塔均匀铺满全图，结果入口侧一座炮塔 / 毒瓶塔就把整波怪秒在出怪口，路线上反而空了。第二版改为**右半区（靠近入口）只放冰塔 / 箭塔 Lv.1~2 做迟滞**，Lv.3 变异主力放在中后段，怪才会成串走在路上；此外「入口区」要按屏幕 x 坐标严格划分（不能只取最右 4 个塔位，否则 x≈1350~1500 的塔位仍会落入核心区）。
+- **踩坑 2（HUD 挡画面 / 宣传用要隐去辅助 UI）**：左上操作提示面板默认展开，会盖住半张图，摆拍前调 `ui._toggle_hint()` 收起。用户指出「海报是用于宣传用的」后，进一步只在截图实例上隐藏右上「情报」面板（`ui.info_panel` / `ui.info_show_btn`）与右侧工具按钮（`btn_fullscreen / btn_pause / btn_speed / btn_codex`），并把 `info_panel` 与右列按钮一并隐藏、只留顶部首领血条；不动任何游戏代码。
+- **踩坑 3（面板会暂停）**：`ui.show_boss_intro(...)` / `ui.show_mutations(...)` 都会 `get_tree().paused = true`；探针节点要设 `PROCESS_MODE_ALWAYS`，截图后调 `hide_boss_intro()` / `close_mutation_panel()` 恢复；`show_mutations` 前需先 `main._clear_selection(); main.selected = t; t.set_selected(true)`。
+- **踩坑 4（主视觉帧别带战吼横幅）**：第一版主视觉挑了火山喷发穹顶帧（自动打分选出的 `volcano_b_15`），但喷发穹顶伴随「熔火战吼 x9」横幅文字盖在首领头顶，用户要求换成没战吼的时刻。改为第 10 波开波后每 1.4s 连抓 17 帧（`volcano_b_0..16`），用「顶部 y 50~150 橙黄占比」排除穹顶/横幅帧（占比 0.28~0.30 的 b_9 / b_16），再人工比对选出 `volcano_b_13`：无横幅、首领完整，左右两路都有闪电光束与小怪血条。
+- **宣传版式要点**：除了「实机画面」可信度，还补了宣传海报常见的三件套 —— 右上角画面标注胶囊、底行五个卖点数字胶囊、金色 CTA 按钮「立即开局 · 从裂谷打起」；CTA 文案与竖版 `poster.png` 保持一致。
+- **标题 Logo 复用**：从 `poster.png` 顶部按亮度阈值抠出透明底 Logo（`终焉水晶 / LAST CRYSTAL / 十波围城 · 守住最后一枚水晶`，含顶部「像素风 2.5D 固定路线塔防」小字）；海报文字用系统字体 `msyhbd.ttc` / `msyh.ttc`，配色统一为深海军蓝底 + 金色 `#F3CB6A` + 米白。
+- **存档安全**：探针会触发 `Main._ready()` 的 `_save_run()` 写 `user://save.cfg`，所以开跑前把原存档按字节备份、结束后原样写回（原本不存在则删除）。
+
+**验证**：成品 `docs/poster/poster_1920x1080.png` 为 1920×1080 RGB（`width*9 == height*16`，严格 16:9），人工检查排版：主视觉无战吼横幅、无「情报」面板与右侧按钮，左侧卖点与 Logo 清晰；四张嵌图（368×207，均为 16:9）与图注、底行数字胶囊、平台说明、金色 CTA 按钮对齐，无裁切、无溢出、无重叠；临时截图探针、中间素材与 `perf.log` 全部删除，`docs/poster/` 下只保留这一张。
+
+---
+
+## 2026-12-26（十六）Windows 导出发行版配置与导出包贴图丢失修复
+
+**背景**：用户导出 exe 时出现「扩展名无效或文件名为空」，原因是导出路径为空；同时首次导出后自检发现打包版 `TextureLib` 扫不到贴图。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `export_presets.cfg` | `export_path="build/LastCrystal.exe"`、`binary_format/embed_pck=true` | 导出路径必须带 `.exe` 文件名（不能只填目录）；内嵌 PCK 后只产出一个 exe，方便拷贝分发 |
+| `scripts/TextureLib.gd` `_scan()` | 目录扫描兼容 `*.png.remap` / `*.png.import`（导出包里原图不在，只剩 remap）；再加一层兜底：按 `SLOTS` 逐个 `ResourceLoader.exists()` 探测 | 此前导出包内 `DirAccess` 列出的不是原始图片扩展名，导致 `textures/` 被判定为空，子弹与特效贴图全部回退成程序化外观 |
+
+**验证**：`godot --headless --path . --export-release "Windows Desktop" "build/LastCrystal.exe"` 导出成功，`build/LastCrystal.exe` 单文件约 117 MB；运行 `./build/LastCrystal.exe --headless --quit` 输出「已加载贴图: bullet_arrow, bullet_stone, fx_explosion, … , score_gold」，地图正常进入。`smoke_test.tscn` → PASS；`TextureLib.gd` Lint 无诊断。
+
+---
+
+## 2026-12-26（十五）敌人图鉴模型修正：隐身怪「幕行者」改用专属 3D 造型，预览顺序与场上一致
+
+**反馈**：「敌人图鉴把模型再次更新一下」。
+
+**原因**：上一轮给隐身怪做了 `CloakModel` 3D 造型，但图鉴的 `_codex_preview()` 仍按「先找 GLB、找不到再程序化」的顺序取模型，且 `_codex_suffix(CLOAK)` 落到默认分支 `"grunt"` —— 于是隐身怪在图鉴里显示的是通用小兵的 `enemy_grunt.glb`，而不是场上的兜帽斗篷造型。另外若以后给炎龙系敌人补 GLB，图鉴会优先显示 GLB 而场上仍显示程序化造型，两边会再次不一致。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameUI.gd` `_codex_preview()` | 改为先取程序化 3D 造型、再找 `res://models/enemies/enemy_<后缀>.glb`、最后回退原画 / 色块，顺序与 `Enemy._build()` 一致 | 图鉴与场上使用同一份模型来源，不会再出现「图鉴是旧模型 / 别的模型」 |
+| `scripts/GameUI.gd` 新增 `_codex_procedural_model()` | 集中列出霜崽 / 雪人王 / 霜松 / 熔心之主 / 熔岩恶魔 / 火苗小鬼 / 炎岩巨魔 / 火翼蝠魔 / 隐身怪的程序化模型构建 | 新增程序化敌人造型时只改这一处 |
+| `scripts/GameUI.gd` `_codex_suffix()` | 补 `Enemy.Kind.CLOAK → "cloak"` | 与 `Enemy.slot_suffix` 语义对齐，避免误落到 `grunt` |
+
+**验证**：无头探针（已删除）逐一检查图鉴 19 个条目：19 个全部拿到正确模型（隐身怪为 `CloakBody`、霜崽 `FrostlingBody`、霜松 `PineBossBody`、熔心之主 `LavaBossBody`、炎龙系各 `*Body`，其余均为对应 `enemy_<后缀>.glb`）；隐身怪 `_codex_preview()` 生成的 SubViewport 内模型根节点为 `CloakBody`，图鉴可正常打开。`smoke_test.tscn` → PASS；改动文件 Lint 无诊断。
+
+---
+
+## 2026-12-26（十四）删除画质设置：固定「中」档画质、帧率上限默认 144
+
+**反馈**：「画质设置删除 游戏默认144帧率 中画质的画质」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameUI.gd` | 暂停面板移除「画质：高 / 中 / 低」按钮（`btn_quality`、`_on_quality_pressed()`、`update_quality_text()`）；暂停面板高度由 470 收窄到 340 适配 3 个按钮 | 不再向玩家暴露画质档位选择 |
+| `scripts/Main.gd` | 删除 `set_quality_preset()` / `cycle_quality_preset()` / `_guess_quality_base()` 与 F3 切换；`FPS_CAP_HIGH/MID/LOW` 合并为 `FPS_CAP := 144`，前台固定 144 帧、失焦仍压到 15 帧；新增 `QUALITY_BASE := 1`，`_init_quality()` 固定应用「中」档（关太阳阴影，泛光 / 分辨率 1.0 / 特效 1.0）；`_set_quality()` 不再按玩家基准档夹取，自动掉帧仍可在「中 → 再低一档」间浮动并升回；`_emergency_quality()` 只临时降到最低档、不再写存档；`_perf_snapshot()` / perf 日志头去掉基准档字段 | 画面默认就是原「中」档效果，帧率上限默认 144；掉帧兜底保留但不暴露设置 |
+| `scripts/GameState.gd` | 删除 `quality_preset`、`save_quality()`，`load_save()` 只读 `best_wave` | 画质不再落盘；旧存档里残留的 `[graphics]` 段读不到也无影响 |
+| `scripts/TitleUI.gd`、`README.md` | 文案去掉「保留画质设置」的说法，README 补充当前画面 / 帧率规则 | 文档与实际一致 |
+
+**验证**：`smoke_test.tscn` → PASS；无头运行 `--soak=10` 正常从第 20 波起连续开波并结束；改动文件 Lint 无诊断。
+
+---
+
+## 2026-12-26（十三）标题页「放弃存档」/ 删除跳波测试、地图切换、上帝模式三个开发者功能
+
+**反馈**：「开始界面加一个在继续游戏下面加一个放弃选项。可以放弃保存的存档，然后把（右上角的）这些开发者功能删除」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/TitleUI.gd` | 有局内进度存档时在「继续游戏」下面新增「放弃存档」；新增 `_rebuild_menu_items()` / `_populate_menu()` / `_abandon_save()`；点击后 `GameState.clear_run_save()`（只删 `run` 段，保留最高波次与画质设置），按新列表重建菜单按钮并把选中项归位到「开始游戏」 | 玩家可以主动放弃续玩；因为菜单按钮 `pressed` 绑定了创建时的下标，删项后必须重建按钮而不是只改文本 |
+| `scripts/GameUI.gd` | 删除「跳波测试」按钮及面板（`btn_debug / debug_root / debug_spin`、`_build_debug()`、`_on_debug_*`）、「上帝模式 F2」及面板（`btn_god / god_root / god_*`、`_build_god()`、`_on_god_*`、`GOD_*` 常量）、「地图切换 F1」及面板（`btn_map / map_root / map_list`、`_build_map_switch()`、`toggle_map_switch()` 等）；`refresh()` 生命行去掉 `∞ 无敌` 后缀；`_update_boss_bar()` 不再判断上帝面板；`_popup_blocked()` 去掉 `map_root`；`_on_restart()` 去掉 `pending_relic_picks` | 右上角只保留全屏 / 暂停 / 倍速 / 图鉴四个正式按钮，不再向玩家暴露开发工具 |
+| `scripts/Main.gd` | 删除 `_unhandled_input` 的 `KEY_F1` / `KEY_F2` 与 ESC 关闭地图切换 / 上帝面板分支；删除 `_on_left_press()` 的上帝模式刷怪分支；删除 `debug_jump_wave / debug_set_wave / _debug_prepare / debug_clear_enemies / _debug_clear_units / debug_spawn_at`；删除跳章补选遗物整条链路（`_backfill_picks_left / _backfill_total`、`_offer_backfill_card()`、`_expected_relics_before()`、`_owned_relic_count()`、`choose_card()` 补选段、`go_to_map()` 里的 `pending_relic_picks` 计算、`_ready()` 补选入口）；`_start_soak()` 改为直接 `GameState.set_wave(19)` + `start_wave(true)`，无敌改用 `GameState.soak_invincible` | 补选遗物只服务于地图切换器，随切换器一起清理；`--soak` 压测保留原行为（从第 20 波起连续开波且水晶不扣血） |
+| `scripts/GameState.gd` | `crystal_invincible` 更名为 `soak_invincible`（仅 `--soak` 压测设置）；删除 `pending_relic_picks` | 去掉上帝模式依赖，同时保留压测不触发 game_over 的能力 |
+| `scripts/MapDefs.gd`、`README.md` | 清理「地图切换器 / 补选遗物 / 跳波测试 / 上帝模式」相关说明；保留命令行 `--map=<id>` 直进某图 | 文档与当前功能一致 |
+
+**踩坑 / 验证**
+
+- 首次用脚本按行号批量删除 `GameUI.gd` 时区间没有按行号从大到小排序，前面的删除导致后续行号错位、误删了无关代码；已 `git checkout -- scripts/GameUI.gd` 还原后按**降序区间**重新删除，并用 `git diff` 核对删除位置正确。
+- 无头探针（已删除）验证：写入一条局内存档后进入标题页，`menu_items` = `["继续游戏", "放弃存档", "开始游戏", "操作说明", "退出游戏"]`；调用 `_abandon_save()` 后 `has_saved_run()` 变 false、`menu_items` 回到四项、`menu_btns` 同步为 4 个按钮、`best_wave` 与 `quality_preset` 保留；无存档时 `menu_items` 不含「放弃存档」。
+- `smoke_test.tscn` → PASS；改动文件 Lint 无诊断。
+
+---
+
 ## 2026-12-26（十二）火翼蝠魔减速减血 / 岩石封锁判定范围修正为真正生效
 
 **反馈**：「火翼蝠魔的移动速度降低，血量再减少一点，岩石封锁这个技能好像不会生效了」。

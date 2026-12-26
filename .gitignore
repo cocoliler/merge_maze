@@ -4,8 +4,9 @@
 # godot_ai 插件的运行时热更新缓存（自动生成）
 addons/.godot_ai_update/
 
-# 导出配置与产物（每台机器路径不同，不入库）
+# 导出配置与产物（每台机器路径不同，不入库；build/ 下是可执行文件，超 GitHub 单文件 100MB 上限）
 export_presets.cfg
+/build/
 *.translation
 *.tmp
 
@@ -17,6 +18,8 @@ __pycache__/
 _tmp_*
 # 运行时性能日志（每次启动覆盖，写不出来会自动退到 user://perf.log）
 perf.log
+# 存档（编辑器运行版本写在工程根目录，导出包写在 exe 同目录；个人进度不入库）
+save.cfg
 
 # 生成文档用的临时脚本与 Word 打开时产生的锁文件（文档本体入库存档，脚本不入库）
 _gen_*.ps1

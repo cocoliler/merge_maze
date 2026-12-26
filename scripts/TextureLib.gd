@@ -72,16 +72,34 @@ static func _scan() -> void:
 		return
 	_scanned = true
 	var d := DirAccess.open(DIR)
-	if d == null:
-		return
-	d.list_dir_begin()
-	var f := d.get_next()
-	while f != "":
-		if not d.current_is_dir() and not f.begins_with("."):
-			if EXTS.has(f.get_extension().to_lower()):
-				_index[f.get_basename().to_lower()] = DIR + f
-		f = d.get_next()
-	d.list_dir_end()
+	if d != null:
+		d.list_dir_begin()
+		var f := d.get_next()
+		while f != "":
+			if not d.current_is_dir() and not f.begins_with("."):
+				var fl := f.to_lower()
+				if EXTS.has(f.get_extension().to_lower()):
+					_index[f.get_basename().to_lower()] = DIR + f
+				elif fl.ends_with(".remap") or fl.ends_with(".import"):
+					# 导出包里原始 png 不在，只剩 foo.png.remap 指向导入后的贴图；
+					# 从 remap / import 文件名还原出槽位名，免得导出后一张贴图都扫不到。
+					var base := f.get_basename()
+					if EXTS.has(base.get_extension().to_lower()):
+						var key := base.get_basename().to_lower()
+						if not _index.has(key) and ResourceLoader.exists(DIR + base):
+							_index[key] = DIR + base
+			f = d.get_next()
+		d.list_dir_end()
+	# 兜底：导出后若 DirAccess 完全列不出 textures/，直接按已知槽位探测资源是否存在
+	for slot in SLOTS:
+		var k := str(slot).to_lower()
+		if _index.has(k):
+			continue
+		for ext in EXTS:
+			var rel: String = DIR + k + "." + str(ext)
+			if ResourceLoader.exists(rel):
+				_index[k] = rel
+				break
 
 
 ## 这个槽位有没有放图
