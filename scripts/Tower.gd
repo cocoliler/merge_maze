@@ -289,6 +289,10 @@ var _field_mi: MeshInstance3D
 var _field_mat: ShaderMaterial
 var _field_tick: float = 0.0
 
+## 炎岩巨魔的岩石封锁：整座塔被岩块封住期间哑火（射线 / 火柱 / 电场立刻中断）
+var _rock_seal_timer: float = 0.0
+var _rock_seal_root: Node3D = null
+
 # ---------------------------------------------------------------- 生命周期
 
 func setup(k: int, c: Vector2i) -> void:
@@ -342,14 +346,17 @@ func _process(delta: float) -> void:
 	_update_aim(delta)
 	# 雷暴的乌云有自己的落雷节拍，和开火冷却无关：这座塔这一帧没开火，云也要继续劈
 	_update_storm(delta)
-	# 经济塔的采矿：和火墙 / 压制无关 —— 墙挡的是视线，矿脉还在脚下
+	# 经济塔的采矿：和岩石封锁 / 压制无关 —— 矿脉还在脚下
 	_update_mine(delta)
 
-	# 火墙（火翼蝠魔点的）：被挡在这一侧的塔整座哑火 —— 正在进行的射线 / 火柱 / 电场
-	# 全都要立刻断掉，否则墙已经立起来了火还在墙上烧，看起来像没生效。
-	if _blocked_by_fire_wall():
-		_stop_attacks_for_wall()
-		return
+	# 岩石封锁（炎岩巨魔）：被岩块封住的塔整座哑火，到点自动碎裂恢复
+	if _rock_seal_timer > 0.0:
+		_rock_seal_timer -= delta
+		if _rock_seal_timer <= 0.0:
+			clear_rock_seal()
+		else:
+			_stop_attacks_for_seal()
+			return
 
 	# 箭塔/冰塔轻微旋转，增加画面活力（外部模型是完整建筑，转起来会露馅，所以不转；
 	# 会瞄准的塔也不转 —— 它们靠 Turret 节点转向目标）
@@ -531,7 +538,7 @@ func _start_flame_spray(tgt) -> void:
 	# 起手立刻烧一下：和原来「冷却归零时立刻开一枪」一致
 	_flame_tick()
 	_recoil = 1.0
-	Sound.play("shoot", -12.0)
+	Sound.play_tower_attack(kind, -12.0)
 	# 枪口点火光：颜色跟变异走（焚尽橙红 / 烈焰亮橙 / 火墙深橙），火墙再放大一号
 	var col := Color(1.0, 0.62, 0.26)
 	var md := mutation_def()
@@ -718,7 +725,7 @@ func _shoot_storm(target, is_crit: bool) -> void:
 	_storm_next = 0.06
 	_storm_hits = 0
 	_recoil = 1.0
-	Sound.play("shoot", -6.0)
+	Sound.play_tower_attack(kind, -6.0)
 	var parent := get_parent()
 	# 召唤的那一瞬：云底压下一团紫光，告诉玩家「这片天要打雷了」
 	Fx.flash(parent, _storm.global_position + Vector3(0.0, -0.25, 0.0),
@@ -894,7 +901,7 @@ func _shoot_overload(target, is_crit: bool) -> void:
 		pack._deal(e, float(TowerData.SPLASH_DMG_COEF))
 	pack.free()
 	_recoil = 1.0
-	Sound.play("shoot", -4.0)
+	Sound.play_tower_attack(kind, -4.0)
 
 
 ## 静电场：没有单发，也不朝目标拉电弧 —— 塔本身不开火，整片射程就是一个持续伤害区。
@@ -1181,20 +1188,77 @@ func on_kill_bounty(e) -> void:
 
 # ---------------------------------------------------------------- 战斗
 
-## 这座塔是否被火翼蝠魔点的火墙挡住：任意一道墙判定成立，整座塔就哑火。
-## 判定的是「塔的位置」而不是敌人 —— 墙立在路上，挡的是这一侧炮塔的视线，
-## 所以同一道墙能同时封掉三个相邻塔位（墙长 3 格）。
-func _blocked_by_fire_wall() -> bool:
-	for w in get_tree().get_nodes_in_group("fire_walls"):
-		if w == null or not is_instance_valid(w):
-			continue
-		if w.blocks_tower(global_position):
-			return true
-	return false
+## 炎岩巨魔的岩石封锁：巨岩从地里顶出，把这座塔裹住，期间整座哑火。
+func apply_rock_seal(duration: float) -> void:
+	if duration <= 0.0:
+		return
+	_rock_seal_timer = maxf(_rock_seal_timer, duration)
+	if _rock_seal_root == null or not is_instance_valid(_rock_seal_root):
+		_build_rock_seal()
+	_stop_attacks_for_seal()
 
 
-## 被挡住时收掉一切正在进行的攻击；冷却与瞄准不动，墙一消失就能接着打。
-func _stop_attacks_for_wall() -> void:
+func is_rock_sealed() -> bool:
+	return _rock_seal_timer > 0.0
+
+
+func clear_rock_seal() -> void:
+	_rock_seal_timer = 0.0
+	if _rock_seal_root != null and is_instance_valid(_rock_seal_root):
+		_rock_seal_root.queue_free()
+		_rock_seal_root = null
+
+
+## 程序化岩块：几块深褐玄武岩加熔岩裂缝围住塔身，不用外部模型 / 贴图。
+func _build_rock_seal() -> void:
+	var root := Node3D.new()
+	root.name = "RockSeal"
+	var rock_mat := StandardMaterial3D.new()
+	rock_mat.albedo_color = Color(0.22, 0.16, 0.14)
+	rock_mat.roughness = 0.92
+	var crack_mat := StandardMaterial3D.new()
+	crack_mat.albedo_color = Color(0.95, 0.30, 0.06)
+	crack_mat.emission_enabled = true
+	crack_mat.emission = Color(1.0, 0.36, 0.08)
+	crack_mat.emission_energy_multiplier = 1.4
+	var specs := [
+		[Vector3(0.0, 0.75, 0.0), Vector3(1.55, 1.45, 1.55), 0.2],
+		[Vector3(0.85, 1.35, 0.35), Vector3(0.95, 1.25, 0.85), 0.7],
+		[Vector3(-0.85, 1.15, -0.30), Vector3(0.90, 1.10, 0.90), -0.5],
+		[Vector3(0.20, 1.65, -0.75), Vector3(0.80, 1.05, 0.75), 0.4],
+	]
+	for sp in specs:
+		var pos: Vector3 = sp[0]
+		var sz: Vector3 = sp[1]
+		var rot: float = sp[2]
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = sz
+		mi.mesh = bm
+		mi.material_override = rock_mat
+		mi.position = pos
+		mi.rotation = Vector3(0.12 * rot, rot, 0.15 * rot)
+		root.add_child(mi)
+	# 熔岩裂缝：缠在石块外圈的细棱柱，让「被封住」一眼可辨
+	for i in 4:
+		var a := TAU * float(i) / 4.0 + 0.35
+		var crack := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.055
+		cm.bottom_radius = 0.085
+		cm.height = 1.35
+		crack.mesh = cm
+		crack.material_override = crack_mat
+		crack.position = Vector3(cos(a) * 0.95, 1.20, sin(a) * 0.95)
+		crack.rotation.z = 0.22 * (1.0 if i % 2 == 0 else -1.0)
+		crack.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(crack)
+	add_child(root)
+	_rock_seal_root = root
+
+
+## 被封锁时收掉一切正在进行的攻击；冷却与瞄准不动，岩块碎了就能接着打。
+func _stop_attacks_for_seal() -> void:
 	if _beam != null and is_instance_valid(_beam):
 		_beam.stop()
 		_beam_target = null
@@ -1276,7 +1340,7 @@ func _shoot(target) -> void:
 	b.global_position = muzzle
 	b.configure(target, damage, splash, slow, TowerData.SLOW_TIME, is_crit, float(DATA[kind]["bullet"]), chain, dot, kind, level, mutation, self)
 	_recoil = 1.0
-	Sound.play("shoot")
+	Sound.play_tower_attack(kind)
 	# 开火表现按塔分派：箭塔是四层「弩臂弹弦」，喷火塔在枪口补一记点火光，
 	# 闪电塔是枪口一小团品红电光（电弧本体由 Bullet 沿路径劈出去），
 	# 其余（炮塔 / 毒瓶 / 弩车）仍用原来那颗暖白小球。
@@ -1448,7 +1512,7 @@ func _update_beam(delta: float) -> void:
 		muzzle += flat.normalized() * 0.24
 	if not had:
 		# 刚锁上目标：和原来「冷却归零时立刻开一枪」一样，第一发马上打出去
-		Sound.play("shoot", -14.0)
+		Sound.play_tower_attack(kind, -14.0)
 		_beam_tick = shot_interval()
 	_beam.fire(muzzle, tip, delta)
 

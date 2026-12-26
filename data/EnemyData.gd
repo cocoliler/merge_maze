@@ -26,11 +26,11 @@ const PINE_SUMMON := 7
 
 ## 大首领「烬冠祭司」· 迷雾（开波即生效，整波存在，收波消失）：
 ## 在道路中段铺 FOG_BANK_COUNT 团雾，站在雾里的敌人**不可锁定、免疫伤害、看不见身影**。
-## 雾的覆盖半径 FOG_RADIUS ≈ 3.3 格；位置按路线比例取，太靠入口等于白送一段无敌路，
+## 雾的覆盖半径 FOG_RADIUS ≈ 3.0 格；位置按路线比例取，太靠入口等于白送一段无敌路，
 ## 太靠家又来不及绕 —— 所以夹在 FOG_RATIO_MIN ~ FOG_RATIO_MAX 之间。
 ## 每条路线在该区间等分取 FOG_SAMPLES_PER_ROUTE 个候选点，再按路线平摊（两路图 2+1 团，不会全挤在一侧）。
 const FOG_BANK_COUNT := 3
-const FOG_RADIUS := 6.6
+const FOG_RADIUS := 6.0
 const FOG_RATIO_MIN := 0.30
 const FOG_RATIO_MAX := 0.72
 const FOG_SAMPLES_PER_ROUTE := 4
@@ -78,19 +78,6 @@ const ROLL_BASE_RADIUS := 0.50     # 空球半径
 const ROLL_RADIUS_STEP := 0.18     # 每卷一只球变大多少
 const ROLL_ENRAGE_COEF := 0.6      # 半血「暴雪」后冷却缩短
 
-## ---------------------------------------------------------------- 火翼蝠魔的火墙
-## 火翼蝠魔是第三张图的飞行辅助怪：沿**道路**点一道火墙，封掉这一侧炮塔的火力。
-## 墙沿道路铺开（所以能同时罩住三个相邻塔位），只挡「被点着的那一侧」的塔 ——
-## 另一侧的塔照常打，逼玩家把火力分到两边、并且优先打掉它。
-## 墙长按世界单位算：一格 = 2，3 格 = 6，正好盖住三个塔位。
-const FIREWALL_FIRST := 2.4        # 首次放墙延迟：登场先飞一段，别在家门口就开始封路
-const FIREWALL_INTERVAL := 9.5     # 冷却（墙自己不叠：上一道熄灭后再过 2.5 秒）
-const FIREWALL_TIME := 7.0         # 一道墙存在多久
-const FIREWALL_LENGTH := 6.0       # 墙长 = 3 格
-const FIREWALL_TOWER_RANGE := 5.4  # 判断「这一侧有几座塔」的横向范围：塔位离路中线 4，留一点余量
-const FIREWALL_SIDE_DEADZONE := 0.6  # 离路中线这么近的塔不计入任何一侧（避免骑墙的系统塔来回翻面）
-const FIREWALL_ROAD_RANGE := 9.0   # 离最近路段超过这个距离就不放（飞行怪抄近路时会离路很远，太严就永远不放）
-
 ## 破浆而出：火翼蝠魔不从出怪点走，而是从中央熔岩湖岸边钻出来。
 ## 这段时间里它整只沉在湖面以下（不可锁定、血条隐藏），配合 LavaEruption 的喷发升到飞行高度。
 ## 0.95 秒：喷发火柱正好升到最高点，它从火里钻出来，玩家一眼就能看见。
@@ -107,17 +94,32 @@ const ICE_ARMOR_RATIO := 0.30
 const ICE_ARMOR_TIME := 9.0
 const ICE_FIRE_MULT := 2.6
 
+## 炎岩巨魔的「岩石封锁」：走到塔附近时从地下顶出岩块，封住一座塔使其哑火数秒。
+## 每只炎岩巨魔整场只用一次、只封单座塔（不像旧火墙那样封一整侧），给玩家留出挪火力的空间。
+const ROCK_SEAL_FIRST := 3.2           # 首次封锁延迟：登场先走一段
+const ROCK_SEAL_TIME := 4.5            # 单座塔被封多久
+const ROCK_SEAL_TOWER_RANGE := 5.0     # 离塔多近才能顶岩（世界单位，约 2.5 格）
+
 ## 熔心之主「水晶能量爆发」的节拍（技能逻辑在 Enemy._tick_lava_boss）：
 ## 平时无敌且不可被锁定，定时从两条古道的入口召唤小怪；每击杀 KILLS_REQUIRED 只非首领敌人，
 ## 水晶能量充满并爆发 —— 首领眩晕 STUN_TIME 秒，期间所有塔无视射程都能攻击它。
 ## 眩晕结束后能量清零、恢复无敌并继续召唤，循环往复直到被击败。
-const LAVA_BOSS_KILLS_REQUIRED := 12   # 充满水晶能量需要的击杀数（循环内计数）
-const LAVA_BOSS_STUN_TIME := 8.0       # 能量爆发后 boss 的眩晕时长（可被攻击窗口）
+const LAVA_BOSS_KILLS_REQUIRED := 65   # 充满水晶能量需要的击杀数（怪多，不能一下就充满）
+const LAVA_BOSS_STUN_TIME := 7.0       # 能量爆发后 boss 的眩晕时长（可被攻击窗口）
 const LAVA_BOSS_FIRST_SUMMON := 1.2    # 登场后第一次召唤的延迟
-const LAVA_BOSS_SUMMON_INTERVAL := 2.6 # 两次召唤之间的间隔
+const LAVA_BOSS_SUMMON_INTERVAL := 3.5 # 两次召唤之间的间隔（放慢，避免瞬间堆满屏幕）
 const LAVA_BOSS_SUMMON_COUNT := 2      # 每次召唤几只（两条入口交替出）
 const LAVA_BOSS_SUMMON_HP_COEF := 0.55 # 召唤物血量 = 当前波成长 × 该系数（和普通半血召唤一个量级）
+const LAVA_BOSS_SUMMON_LIVE_CAP := 12  # 场上同时存活的 boss 召唤物上限（防止小怪海把能量刷爆）
 const LAVA_BOSS_RESUME_DELAY := 1.4    # 眩晕结束到恢复召唤的缓冲
+## 熔心之主「熔火战吼」：一阶段起每 LAVA_BOSS_WARCRY_INTERVAL 秒对**全图场上所有怪物**（不限距离）
+## 施加 +LAVA_BOSS_WARCRY_HASTE 移速、持续 LAVA_BOSS_WARCRY_TIME 秒（取最强不叠乘）；
+## 二阶段吼得更密：间隔 ×LAVA_BOSS_P2_WARCRY_COEF。
+const LAVA_BOSS_WARCRY_FIRST := 4.0     # 登场后第一次战吼的延迟
+const LAVA_BOSS_WARCRY_INTERVAL := 10.0 # 一阶段两次战吼之间的间隔
+const LAVA_BOSS_WARCRY_HASTE := 0.30    # 战吼加速幅度（+30% 移速）
+const LAVA_BOSS_WARCRY_TIME := 4.0      # 战吼加速持续时长
+const LAVA_BOSS_P2_WARCRY_COEF := 0.75  # 二阶段战吼间隔倍率（10 → 7.5 秒）
 ## 半血二阶段：召唤物血量 / 速度强化，并立刻抓取岩浆团砸向红圈预警的塔（随机销毁 1~2 座），之后进入冷却
 const LAVA_BOSS_P2_HP_MUL := 1.6       # 二阶段召唤物血量倍率（叠在 SUMMON_HP_COEF 上）
 const LAVA_BOSS_P2_SPEED_MUL := 1.35   # 二阶段召唤物速度倍率
@@ -154,7 +156,9 @@ const DATA := {
 	Kind.SHIELD: {"name": "护盾怪", "hp": 120.0, "speed": 1.8, "reward": 20, "color": Color(0.35, 0.75, 0.90), "size": 1.60, "flying": false, "armor": 0.3, "heal": 0.0, "split": 0, "cloak": false, "desc": "护盾减伤 30%，磨起来很拖时间；奖励比同级怪高"},
 	Kind.HEALER: {"name": "治疗怪", "hp": 90.0, "speed": 1.6, "reward": 15, "color": Color(0.40, 0.90, 0.55), "size": 1.45, "flying": false, "armor": 0.0, "heal": 12.0, "split": 0, "cloak": false, "desc": "持续治疗周围友军"},
 	Kind.SPLITTER: {"name": "分裂怪", "hp": 100.0, "speed": 1.9, "reward": 14, "color": Color(0.95, 0.60, 0.25), "size": 1.45, "flying": false, "armor": 0.0, "heal": 0.0, "split": 2, "cloak": false, "desc": "死亡后分裂成 2 个小兵"},
-	Kind.CLOAK: {"name": "隐身怪", "hp": 40.0, "speed": 2.6, "reward": 13, "color": Color(0.85, 0.85, 0.90), "size": 1.30, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": true, "desc": "隐身，塔无法直接锁定（会被溅射/链式伤害打到）"},
+	# 隐身怪「幕行者」：外观是程序化 3D 造型（scripts/CloakModel.gd）——
+	# 深紫灰兜帽斗篷 + 无脸面罩 + 青蓝发光眼 + 弯匕首，隐身时整只随材质一起淡出。
+	Kind.CLOAK: {"name": "隐身怪", "hp": 40.0, "speed": 2.6, "reward": 13, "color": Color(0.34, 0.31, 0.50), "size": 1.30, "flying": false, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": true, "desc": "兜帽斗篷的「幕行者」：周期性隐身（隐身时塔无法锁定，但会被溅射 / 链式伤害打到）"},
 	# 冰原专属：不沿雪径走，而是砸开冰面横穿冻湖抄近路 —— 冰面上不能建塔，
 	# 所以湖对岸那半圈塔是打不到它的，必须靠湖边的塔补位。
 	Kind.ICEBREAKER: {"name": "碎冰者", "hp": 320.0, "speed": 1.25, "reward": 26, "color": Color(0.21, 0.37, 0.56), "size": 2.00, "flying": false, "armor": 0.15, "heal": 0.0, "split": 0, "cloak": false, "icebreak": true, "desc": "砸开冰面横穿冻湖的巨魔：**潜在冰下时不可锁定、也吃不到任何伤害**，只有爬上对岸那一刻才能打 —— 冰面上不能建塔，所以得靠湖边的塔在它出水的位置集火"},
@@ -178,7 +182,7 @@ const DATA := {
 	# 机制和其它首领完全不同：不沿路线走，盘踞在熔岩湖中央，平时无敌不可锁定，定时从两条入口召唤小怪；
 	# 击杀足够的小怪后水晶能量爆发，它眩晕并显形，所有塔无视射程都能攻击它；
 	# 半血进入二阶段：召唤物血量 / 速度强化，并周期性从湖中抓起岩浆团（scripts/LavaBlob.gd）砸毁 1~2 座塔。
-	Kind.VOLCANO_BOSS: {"name": "熔心之主", "hp": 2400.0, "speed": 0.0, "reward": 380, "color": Color(0.95, 0.32, 0.10), "size": 3.40, "flying": false, "armor": 0.12, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.5, "lava_boss": true, "desc": "炎龙洞穴的压轴首领：平时无敌且无法被锁定，盘踞在熔岩湖中央不断召唤怪物。击杀小怪会积攒水晶能量，能量充满时水晶爆发：它会眩晕并显形，所有塔无视射程都能攻击它；眩晕结束后恢复无敌，循环往复直到被击败。半血后进入二阶段：召唤物血量 ×1.6、速度 ×1.35，并会周期性伸手从熔岩湖里抓起岩浆团砸向红圈预警的塔，1.5 秒后随机摧毁 1~2 座炮塔（不退金币）。"},
+	Kind.VOLCANO_BOSS: {"name": "熔心之主", "hp": 5400.0, "speed": 0.0, "reward": 380, "color": Color(0.95, 0.32, 0.10), "size": 3.40, "flying": false, "armor": 0.12, "heal": 0.0, "split": 0, "cloak": false, "slow_cap": 0.5, "lava_boss": true, "desc": "炎龙洞穴的压轴首领：平时无敌且无法被锁定，盘踞在熔岩湖中央不断召唤怪物。一阶段起每 10 秒「熔火战吼」一次，让场上所有怪物（不限距离）移速 +30% 持续 4 秒，二阶段间隔缩短至 7.5 秒。击杀小怪会积攒水晶能量（每只 +1），满 65 只时水晶爆发：它会眩晕并显形，所有塔无视射程都能攻击它；眩晕结束后恢复无敌，循环往复直到被击败。半血后进入二阶段：召唤物血量 ×1.6、速度 ×1.35，并会周期性伸手从熔岩湖里抓起岩浆团砸向红圈预警的塔，1.5 秒后随机摧毁 1~2 座炮塔（不退金币）。"},
 	# 第三张图「炎龙洞穴」的专属精英：外观是程序化 3D 造型（scripts/HellDemonModel.gd）。
 	# 造型参照用户给的炎角牛魔原画：橙红肌肉躯干、白色巨角、金黄肩甲与拳棘、发光黄眼、深色蹄。
 	# size 1.30：模型高 ≈1.94×size → 实测身高 ≈2.52，介于小首领（2.23）与大首领（3.5）之间，
@@ -192,11 +196,10 @@ const DATA := {
 	# 第三张图「炎龙洞穴」的岩石重甲：外观是程序化 3D 造型（scripts/MagmaGolemModel.gd）。
 	# 造型参照用户给的熔岩石人原画：碎岩堆成的宽厚躯体、橙红熔岩裂缝、头顶火冠、发光黄眼、岩石巨拳。
 	# size 1.45：模型高 ≈1.50×size → 实测身高 ≈2.18；宽肩 + 巨拳让它在路上显得比实际更高。
-	Kind.MAGMAGOLEM: {"name": "炎岩巨魔", "hp": 560.0, "speed": 0.90, "reward": 26, "color": Color(0.42, 0.32, 0.28), "size": 1.45, "flying": false, "armor": 0.25, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的岩石巨魔：熔岩把碎岩黏成一体，护甲减免 25%，移动极慢、血量很厚；适合炮塔持续输出，闪电塔的连锁也能顺手带走旁边的小鬼"},
+	Kind.MAGMAGOLEM: {"name": "炎岩巨魔", "hp": 560.0, "speed": 0.90, "reward": 26, "color": Color(0.42, 0.32, 0.28), "size": 1.45, "flying": false, "armor": 0.25, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的岩石巨魔：熔岩把碎岩黏成一体，护甲减免 25%，移动极慢、血量很厚。技能「岩石封锁」：每只只用一次，路过塔边时从地下顶出岩块，把最近的一座塔整座封死 4.5 秒（哑火，不摧毁），看到岩块封塔就赶紧在别处补火力"},
 	# 第三张图「炎龙洞穴」的飞行辅助：外观是程序化 3D 造型（scripts/FireBatModel.gd）。
 	# 造型参照用户给的火蝠原画：橙红蝠魔、奶白弯角、黄绿发光眼、展开的蝙蝠翼、下垂的带爪前肢。
-	# 它不从出怪点走：从中央熔岩湖岸破浆而出（喷发见 scripts/LavaEruption.gd），再直线飞向基地；
-	# 路过道路时挑「塔多的那一侧」点一道火墙。
+	# 它不从出怪点走：从中央熔岩湖岸破浆而出（喷发见 scripts/LavaEruption.gd），再直线飞向基地。
 	# size 1.00：模型高 ≈1.32×size → 实测身高 ≈1.32（翼展 ≈3.2），飞起来还有 0.3 的高度偏移。
-	Kind.FIREBAT: {"name": "火翼蝠魔", "hp": 110.0, "speed": 2.05, "reward": 28, "color": Color(0.95, 0.32, 0.06), "size": 1.00, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "firewall": true, "desc": "炎龙洞穴的飞行辅助：从中央熔岩湖里破浆而出，再直线飞向基地；路过道路时会在塔多的那一侧点起一道火墙，墙后的炮塔整座哑火 7 秒（墙长 3 格，正好封住三个相邻塔位）。另一侧的塔照常输出 —— 把火力分到两边，优先把它打下来"},
+	Kind.FIREBAT: {"name": "火翼蝠魔", "hp": 110.0, "speed": 2.05, "reward": 28, "color": Color(0.95, 0.32, 0.06), "size": 1.00, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的飞行辅助：从中央熔岩湖里破浆而出，再直线飞向基地；飞得快、血薄，优先点掉免得漏进水晶"},
 }

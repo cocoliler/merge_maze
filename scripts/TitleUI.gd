@@ -377,5 +377,6 @@ func _start_game() -> void:
 	GameState.clear_run_save()
 	GameState.carried_buffs.clear()
 	GameState.carried_cards.clear()
+	GameState.pending_relic_picks = 0
 	MapDefs.pending_id = MapDefs.DEFAULT_ID
 	get_tree().change_scene_to_file(MapDefs.MAIN_SCENE)

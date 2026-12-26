@@ -36,7 +36,8 @@ const PAN_SPEED := 22.0     # 键盘平移速度（世界单位/秒）
 const ZOOM_STEP := 1.15     # 每格滚轮缩放倍率
 
 ## 哪些波次熔心喷发由地图自己声明（MapDefs 的 erupt_waves），没声明的图不喷。
-## 每次固定左右各烧一座布防台，且必须保留全线覆盖（见 _erupt_slot_pair）。
+## 默认每次烧一座布防台（第 3 / 9 波左右交替）；erupt_pair_waves 里的第 6 波左右各烧一座，
+## 全图合计 4 座，且都必须保留全线覆盖（见 _erupt_slot_one / _erupt_slot_pair）。
 
 ## 当前地图 id（MapDefs.MAPS 的键）。场景文件里不写这个值 —— 切地图靠
 ## MapDefs.pending_id 传递，_ready() 归一化后写回这里，之后 UI / 切换器都读它。
@@ -64,9 +65,13 @@ var selected = null               # 当前选中的塔
 var wave_active: bool = false
 var spawn_queue: Array = []
 var spawn_timer: float = 0.0
+var spawn_interval: float = 0.0     # 本波实际出怪间隔（开波时算一次；熔心之主终波按整波均摊）
+var spawn_infinite: bool = false    # 第三关终波：主队列出完就无限补怪，直到熔心之主被击败 / 终章开始
 var spawn_cursor: int = 0
 var taken_cards := {}
 var _pending_end_after_cards: bool = false   # 第 10 波遗物选完后自动前往下一章
+var _backfill_picks_left: int = 0            # 地图切换补选遗物：还需要补选几张
+var _backfill_total: int = 0                 # 本次一共补选了 N 张（收尾提示用）
 var _finale_active: bool = false             # 第三关 boss 沉入岩浆 → 心脏升起 → 强化水晶的过场进行中
 var _heart_node: Node3D = null               # 过场中的熔心之主心脏（3D 模型）
 var _heart_t: float = 0.0
@@ -81,7 +86,9 @@ var _preview_text: String = ""     # 缓存的预告文本（避免每帧重建�
 var _ice_hint_wave: int = -1        # 碎冰者的「下水」提示：每波只闪一次
 var _weaver_hint_wave: int = -1     # 霜语者的提示：同样每波只闪一次
 var _spawnling_hint_wave: int = -1  # 霜崽「跟着冰洞游过去」的提示：每波只闪一次
-var _firebat_hint_wave: int = -1    # 火翼蝠魔「点墙封塔」的提示：每波只闪一次
+var _firebat_hint_wave: int = -1    # 火翼蝠魔破浆而出的提示：每波只闪一次
+var _golem_hint_wave: int = -1      # 炎岩巨魔「岩石封锁」的提示：每波只闪一次
+var _ice_hole_keys := {}            # 已经破开的冰洞位置，防止多只碎冰者在同一入口反复砸出重叠破洞
 var _info_hold: float = 0.0        # >0 时暂停 _update_info 覆盖，用于显示一次性提示
 var _pending_unlock_msg: String = ""  # 波次结束后待提示的「新解锁」信息（等卡牌面板关掉再显示）
 var _fullscreen: bool = false
@@ -258,6 +265,12 @@ func _ready() -> void:
 		_apply_run_restore(restore)
 	else:
 		_save_run()   # 开局即写入进度快照，退出时再覆盖成最新状态
+	# 地图切换工具补选遗物：切到较后章节时把前面章节缺的遗物逐次三选一补上
+	_backfill_picks_left = maxi(GameState.pending_relic_picks, 0)
+	GameState.pending_relic_picks = 0
+	_backfill_total = _backfill_picks_left
+	if _backfill_picks_left > 0:
+		call_deferred("_offer_backfill_card")
 
 	print("[Main] 地图 %s（%s）：%d 条路线 / %d 个布防台" % [
 		map_id, MapDefs.name_of(map_id), grid.lanes.size(), grid.build_slots.size()])
@@ -973,8 +986,19 @@ func toggle_pause() -> void:
 
 ## 切换 1x / 2x 游戏速度
 func toggle_speed() -> void:
+	# 终章心脏融合过场强制 1x，别让 2x 把慢镜头冲掉
+	if _finale_active:
+		return
 	game_speed = 2.0 if game_speed < 1.5 else 1.0
 	Engine.time_scale = game_speed
+	if ui != null:
+		ui.update_speed(game_speed)
+
+
+## 强制回到一倍速（第三关 boss 死亡触发，保证过场按正常节奏播放）
+func _force_speed_one() -> void:
+	game_speed = 1.0
+	Engine.time_scale = 1.0
 	if ui != null:
 		ui.update_speed(game_speed)
 
@@ -1404,7 +1428,8 @@ func spawn_lava_minion(kind: int, hp_mul: float = 1.0, speed_mul: float = 1.0) -
 	var start_pos: Vector3 = grid.spawn_world_for(c)
 	var e := Enemy.new()
 	enemies_root.add_child(e)
-	# 熔心之主的召唤物不给击杀金币（reward_override = 0）
+	# 熔心之主的召唤物不给击杀金币（reward_override = 0），并打标记用于统计召唤物上限
+	e.set_meta("lava_summon", true)
 	e.spawn(kind, start_pos, grid.cells_to_world(cells),
 		Waves.hp_scale(GameState.wave, _wave_opts()) * hp_mul, GameState.wave,
 		Vector2i(-1, -1), 0.0, 0.0, speed_mul, 0)
@@ -1465,6 +1490,13 @@ func set_build_kind(k: int) -> void:
 
 # ---------------------------------------------------------------- 波次
 
+## 熔心之主是否仍存活（在场上且未进入死亡流程）：终波无限出怪靠它决定是否继续补怪
+func _lava_boss_alive() -> bool:
+	for b in get_tree().get_nodes_in_group("lava_boss"):
+		if b != null and is_instance_valid(b) and not bool(b.get("_dying")):
+			return true
+	return false
+
 func start_wave(skip_boss_intro: bool = false) -> void:
 	if wave_active or game_over:
 		return
@@ -1481,12 +1513,14 @@ func start_wave(skip_boss_intro: bool = false) -> void:
 	wave_active = true
 	GameState.wave_active = true
 	GameState.set_wave(GameState.wave + 1)
-	# 熔心喷发（只有声明了 erupt_waves 的图）：开波瞬间先吞掉 1/4 炮塔，再放怪 ——
+	# 熔心喷发（只有声明了 erupt_waves 的图）：开波瞬间先封掉这次要烧的布防台（1 座或左右各 1 座），再放怪 ——
 	# 塔没了这一波就只能靠剩下的扛，所以放在出怪队列之前，和「敌人到塔前」隔开一段时间。
 	_erupt_lava_if_due()
 	_wave_kills_start = GameState.total_kills
 	_wave_leaks_start = GameState.total_leaks
 	spawn_queue = Waves.plan(GameState.wave, _wave_opts())
+	spawn_interval = Waves.spawn_interval(GameState.wave, spawn_queue.size(), _wave_opts())
+	spawn_infinite = Waves.is_endless_wave(GameState.wave, _wave_opts())
 	spawn_timer = 0.7
 	spawn_cursor = randi()
 	# 大首领的雾先铺好、它本人才会在这一波过半时出发（见 Waves.plan 的插入位置）
@@ -1516,7 +1550,7 @@ func _spawn_next() -> void:
 			Waves.hp_scale(GameState.wave, _wave_opts()), GameState.wave,
 			Vector2i(-1, -1), 0.0, 2.2)
 		_play_boss_eruption(boss_pos, b)
-		_flash_info("整湖火山喷发！熔心之主随火柱破浆而出。它平时无敌并不断召唤小怪 —— 击杀小怪积攒水晶能量，能量满时水晶爆发：它会眩晕并显形，所有塔无视射程都能攻击它！半血后立刻恢复无敌进入二阶段：召唤物更强，并会伸手从湖里抓起岩浆团砸毁 1~2 座塔")
+		_flash_info("整湖火山喷发！熔心之主随火柱破浆而出。它平时无敌并不断召唤小怪，本波小怪会按固定节奏无限补充直到它被击败；它还会定时战吼让场上所有小怪加速 —— 击杀小怪积攒水晶能量，能量满时水晶爆发：它会眩晕并显形，所有塔无视射程都能攻击它！半血后立刻恢复无敌进入二阶段：召唤物更强，并会伸手从湖里抓起岩浆团砸毁 1~2 座塔")
 		return
 	# 大部分时候两条线交替出怪（保证两边都有人压），偶尔连发同一侧，制造「一边倒」的冲锋
 	if spawns.size() > 1 and randf() > 0.25:
@@ -1578,11 +1612,14 @@ func _spawn_next() -> void:
 	elif k == Enemy.Kind.FIREBAT and _firebat_hint_wave != GameState.wave:
 		# 每波只提示第一次：一波最多两只，同一条提示刷两遍只会占住信息面板
 		_firebat_hint_wave = GameState.wave
-		_flash_info("火翼蝠魔从熔岩湖里破浆而出了！它会在塔多的那一侧点一道火墙，墙后 3 格里那侧的炮塔会整座哑火 —— 靠另一侧的塔把它打下来")
+		_flash_info("火翼蝠魔从熔岩湖里破浆而出了！它飞得快、血薄，记得优先点掉")
+	elif k == Enemy.Kind.MAGMAGOLEM and _golem_hint_wave != GameState.wave:
+		_golem_hint_wave = GameState.wave
+		_flash_info("炎岩巨魔会顶出岩块封住附近的塔，让它哑火 4.5 秒 —— 看到「岩石封锁」就靠别处的塔补火力")
 
 
 ## 火翼蝠魔的破浆位置：从中央熔岩湖的岸格里挑一个，离水晶太近的不要
-## （贴脸刷出来玩家没有反应时间，火墙也还没来得及起作用）。
+## （贴脸刷出来玩家没有反应时间）。
 ## 返回 {pos, cells}；没熔岩 / 没岸格时返回 {}，调用方回退到普通出怪点。
 func _lava_emerge_spot() -> Dictionary:
 	if grid == null or not grid.has_lava():
@@ -1702,30 +1739,16 @@ func _shake_camera(strength: float, duration: float) -> void:
 	tw.parallel().tween_property(cam, "v_offset", 0.0, 0.06)
 
 
-## 挑一对「左一右一」的布防台来烧，并保证烧完后原本能打到的路线格仍然打得到。
-## 覆盖标准取箭塔基础射程（常规塔里最长）；入口 / 水晶边那种从任何布防台都够不到的格子
-## 本来就不参与比较，否则火山图永远过不了校验。
-func _erupt_slot_pair() -> Array:
+## 收集未封布防台与覆盖表：cover[k] = 能打到第 k 个路线格的布防台下标（空数组代表本来就够不到）
+func _erupt_cover() -> Dictionary:
 	var slots: Array[Vector2i] = []
 	for c in grid.build_slots:
 		if not grid.is_sealed(c):
 			slots.append(c)
-	var mid := float(GameGrid.COLS) * 0.5
-	var left: Array = []
-	var right: Array = []
-	for i in range(slots.size()):
-		if float(slots[i].x) < mid:
-			left.append(i)
-		else:
-			right.append(i)
-	if left.is_empty() or right.is_empty():
-		return []
-
 	var spos: Array[Vector3] = []
 	for c in slots:
 		spos.append(grid.cell_to_world(c))
 	var cover_range := float(Tower.DATA[Tower.Kind.ARROW]["range"])
-	# cover[k] = 能打到第 k 个路线格的布防台下标；空数组代表本来就够不到
 	var cover: Array = []
 	for pc in grid.path_cells:
 		var pp := grid.cell_to_world(pc)
@@ -1734,19 +1757,67 @@ func _erupt_slot_pair() -> Array:
 			if spos[si].distance_to(pp) <= cover_range:
 				ids.append(si)
 		cover.append(ids)
+	return {"slots": slots, "cover": cover}
 
-	var valid: Array = []
+
+## 挑一座布防台来烧：**优先空台（没有塔）**，其次才烧有塔的台；同档内 prefer_left
+## 控制优先左半还是右半，另一侧兜底，并保证烧完后原本能打到的路线格仍然打得到。
+## 覆盖标准取箭塔基础射程（常规塔里最长）；入口 / 水晶边那种从任何布防台都够不到的格子
+## 本来就不参与比较，否则火山图永远过不了校验。
+func _erupt_slot_one(prefer_left: bool) -> Array:
+	var info := _erupt_cover()
+	var slots: Array = info["slots"]
+	var cover: Array = info["cover"]
+	var mid := float(GameGrid.COLS) * 0.5
+
+	# 0=优先侧空台、1=另一侧空台、2=优先侧有塔、3=另一侧有塔
+	var pools: Array = [[], [], [], []]
+	for i in range(slots.size()):
+		if not _keeps_cover(cover, i, -1):
+			continue
+		var on_pref := (float(slots[i].x) < mid) == prefer_left
+		var has_tower := grid.tower_at(slots[i]) != null
+		var bucket := (0 if on_pref else 1) + (2 if has_tower else 0)
+		pools[bucket].append(slots[i])
+	for pool in pools:
+		if not pool.is_empty():
+			return [pool[randi() % pool.size()]]
+	return []
+
+
+## 某一次喷发左右各烧一座（erupt_pair_waves）：同样优先没有塔的空台，且整体仍要保住全线覆盖。
+func _erupt_slot_pair() -> Array:
+	var info := _erupt_cover()
+	var slots: Array = info["slots"]
+	var cover: Array = info["cover"]
+	var mid := float(GameGrid.COLS) * 0.5
+	var left: Array = []
+	var right: Array = []
+	for i in range(slots.size()):
+		if float(slots[i].x) < mid:
+			left.append(i)
+		else:
+			right.append(i)
+	var best_empty := -1
+	var best: Array = []
 	for li in left:
 		for ri in right:
-			if _pair_keeps_cover(cover, int(li), int(ri)):
-				valid.append([slots[int(li)], slots[int(ri)]])
-	if valid.is_empty():
+			if not _keeps_cover(cover, int(li), int(ri)):
+				continue
+			var empty_n := (1 if grid.tower_at(slots[int(li)]) == null else 0) \
+				+ (1 if grid.tower_at(slots[int(ri)]) == null else 0)
+			if empty_n > best_empty:
+				best_empty = empty_n
+				best = [[slots[int(li)], slots[int(ri)]]]
+			elif empty_n == best_empty:
+				best.append([slots[int(li)], slots[int(ri)]])
+	if best.is_empty():
 		return []
-	var pick: Array = valid[randi() % valid.size()]
-	return pick
+	return best[randi() % best.size()]
 
 
-func _pair_keeps_cover(cover: Array, li: int, ri: int) -> bool:
+## 去掉 li / ri 两座布防台（ri 传 -1 表示只去掉一座）后，每个路线格仍至少有一座能打到
+func _keeps_cover(cover: Array, li: int, ri: int) -> bool:
 	for item in cover:
 		var ids: Array = item
 		if ids.is_empty():
@@ -1780,15 +1851,23 @@ func _burn_build_slot(c: Vector2i) -> void:
 	grid.refresh()
 
 
-## 熔心喷发：火山图在 MapDefs 声明过的波次开波时整湖暴动，左右各烧掉一座布防台。
-## 没有既能左右各烧一台、又不破坏路线覆盖的组合时宁可不封台，只放喷发特效。
+## 熔心喷发：火山图在 MapDefs 声明过的波次开波时整湖暴动，每次烧掉一座布防台
+## （3 / 9 波左右交替各 1 座；erupt_pair_waves 里的第 6 波左右各烧 1 座，全图合计 4 个），
+## 没有不破坏路线覆盖的位置时宁可不封台。
 func _erupt_lava_if_due() -> int:
 	var waves: Array = _erupt_waves()
 	if waves.is_empty() or not waves.has(GameState.wave):
 		return 0
-	var pair := _erupt_slot_pair()
+	var idx := waves.find(GameState.wave)
+	var pair_waves: Array = grid.map_def.get("erupt_pair_waves", [])
+	var prefer_left := idx % 2 == 0
+	var picked: Array = []
+	if pair_waves.has(GameState.wave):
+		picked = _erupt_slot_pair()
+	else:
+		picked = _erupt_slot_one(prefer_left)
 	_clear_selection()
-	for c in pair:
+	for c in picked:
 		_burn_build_slot(c)
 	# 湖面错峰炸开三柱「熔心喷发」专属大特效：地表裂纹、副喷口、二次爆发和熔岩弹雨
 	# 都放在 LavaEruption 的 wave 模式里，被烧的布防台另有轻版喷口 + 常驻岩浆口。
@@ -1800,11 +1879,15 @@ func _erupt_lava_if_due() -> int:
 		p.y = grid.lava_surface_y()
 		pts.append(p)
 	_play_lava_wave_fx(pts)
-	if pair.is_empty():
+	if picked.is_empty():
 		_flash_info("熔心喷发了！湖面翻涌，但为了保住全线覆盖，这次没有封死布防台")
-	else:
+	elif picked.size() >= 2:
 		_flash_info("熔心喷发了！左右各烧掉一座布防台（台上的炮塔一并吞没，不退钱）；剩余布防台仍能覆盖整条路线")
-	return pair.size()
+	else:
+		var c: Vector2i = picked[0]
+		var side := "左侧" if float(c.x) < float(GameGrid.COLS) * 0.5 else "右侧"
+		_flash_info("熔心喷发了！%s烧掉一座布防台（台上的炮塔一并吞没，不退钱）；剩余布防台仍能覆盖整条路线" % side)
+	return picked.size()
 
 
 ## 一张塔被岩浆从底下顶穿：从网格里摘掉（不退金币，这不是玩家主动拆塔），
@@ -1922,14 +2005,19 @@ func _clear_fog() -> void:
 		c.queue_free()
 
 
-## 火墙挂在 Main 下的 FireWalls 容器里（火翼蝠魔建的，见 Enemy._fire_wall_host）。
-## 收波 / 清场时一起清掉：波间休整不该留着上一波的火墙继续封塔。
-func _clear_fire_walls() -> void:
-	var root := get_node_or_null("FireWalls")
-	if root == null:
-		return
-	for c in root.get_children():
-		c.queue_free()
+## 冰洞去重：同一个入口格只播一次碎冰特效、只留一个冰洞（返回 true 表示首次破冰）
+func register_ice_hole(key: String) -> bool:
+	if _ice_hole_keys.has(key):
+		return false
+	_ice_hole_keys[key] = true
+	return true
+
+
+## 收波时解除炎岩巨魔的岩石封锁，别把上一波的封塔带进休整 / 下一波
+func _clear_rock_seals() -> void:
+	for t in get_tree().get_nodes_in_group("towers"):
+		if t != null and is_instance_valid(t) and t.has_method("clear_rock_seal"):
+			t.call("clear_rock_seal")
 
 
 ## 本图的波次开关（喂给 Waves.plan / Waves.preview）：完全由地图数据决定。
@@ -1946,16 +2034,16 @@ func _wave_opts() -> Dictionary:
 		opts["frostling"] = true
 	if bool(md.get("frostweaver", false)):
 		opts["frostweaver"] = true
-	# 炎龙洞穴的专属精英：熔岩恶魔从第 2 波起混入
+	# 炎龙洞穴的专属精英：熔岩恶魔从第 6 波起混入
 	if bool(md.get("hellfire", false)):
 		opts["hellfire"] = true
 	# 炎龙洞穴的常规小怪：火苗小鬼从第 1 波就混编
 	if bool(md.get("fireimp", false)):
 		opts["fireimp"] = true
-	# 炎龙洞穴的岩石重甲：炎岩巨魔从第 3 波起出现
+	# 炎龙洞穴的岩石重甲：炎岩巨魔从第 6 波起出现
 	if bool(md.get("magmagolem", false)):
 		opts["magmagolem"] = true
-	# 炎龙洞穴的飞行辅助：火翼蝠魔从第 4 波起出现（点墙封一侧塔火）
+	# 炎龙洞穴的飞行辅助：火翼蝠魔从第 4 波起出现
 	if bool(md.get("firebat", false)):
 		opts["firebat"] = true
 	# 本图的压轴首领：霜渊是雪人王（丢雪球压塔攻速），没配置就还是通用大首领
@@ -1964,6 +2052,9 @@ func _wave_opts() -> Dictionary:
 	# 本图的小首领：霜渊是霜松（第 5 波），没配置就还是通用小首领
 	if bool(md.get("pineboss", false)):
 		opts["mini_boss"] = Enemy.Kind.PINELORD
+	# 第三关不设小首领：第 5 波不弹「首领波」，第 10 波也不带小首领护卫
+	if bool(md.get("no_mini_boss", false)):
+		opts["no_mini_boss"] = true
 	# 本图的压轴首领：炎龙洞穴是熔心之主（熔岩湖固定 boss，召唤 + 水晶能量爆发 + 二阶段抓岩浆砸塔）
 	if bool(md.get("lavaboss", false)):
 		opts["big_boss"] = Enemy.Kind.VOLCANO_BOSS
@@ -1974,9 +2065,10 @@ func _wave_opts() -> Dictionary:
 
 func _end_wave() -> void:
 	wave_active = false
+	spawn_infinite = false
 	GameState.wave_active = false
 	_clear_fog()
-	_clear_fire_walls()
+	_clear_rock_seals()
 	# 波间休整时刷新一次商店：这一波结束后新解锁的塔要立刻可点
 	if ui != null:
 		ui.refresh()
@@ -2058,16 +2150,22 @@ func _finish_chapter() -> void:
 # ---------------------------------------------------------------- 第三关 boss 死亡过场
 #
 # 熔心之主死亡后缓缓沉入岩浆（Enemy._sink_into_lava，约 2.55 秒），
-# 随后它的紫晶熔火心脏从湖底升起、飞向基地水晶并融合：
-# 水晶被强化、焰心回补，世界得救；过场结束后才结算第 10 波并进入通关流程。
+# 随后它的赤红熔火心脏从湖底升起、飞向基地水晶并慢慢融合：
+# 水晶被强化、焰心回补，光波清除所有残敌，世界得救；过场结束后才结算第 10 波并进入通关流程。
+# 整个过场强制 1x 速度播放。
 
 ## 由 Enemy._sink_into_lava() 调用；origin 是熔岩湖中心（boss 格修正后的世界坐标）
 func play_lava_boss_heart_finale(origin: Vector3) -> void:
 	if _finale_active or game_over or grid == null:
 		return
 	_finale_active = true
+	# 终章过场期间停止一切出怪：清掉主队列里还没刷完的怪并关掉无限补充
+	spawn_infinite = false
+	spawn_queue.clear()
+	spawn_timer = 0.0
 	_heart_t = 0.0
-	_flash_info("熔心之主缓缓沉入岩浆……湖底有一股紫红的光正在升起")
+	_force_speed_one()
+	_flash_info("熔心之主缓缓沉入岩浆……湖底有一股赤红的光正在升起")
 	_info_hold = 3.2
 	var target := grid.crystal_world_position() + Vector3(0.0, 1.55, 0.0)
 	var rise_end := origin + Vector3(0.0, 2.35, 0.0)
@@ -2084,31 +2182,34 @@ func play_lava_boss_heart_finale(origin: Vector3) -> void:
 		if not is_instance_valid(heart):
 			return
 		heart.visible = true
-		Fx.flash(enemies_root, origin + Vector3(0.0, 0.4, 0.0), Color(0.82, 0.35, 1.0), 2.6, 0.55)
+		Fx.flash(enemies_root, origin + Vector3(0.0, 0.4, 0.0), Color(1.0, 0.34, 0.14), 2.6, 0.55)
 		Fx.ring(enemies_root, origin, Color(1.0, 0.45, 0.10), 3.2, 0.70)
-		Fx.ring(enemies_root, origin, Color(0.72, 0.35, 1.0), 2.4, 0.60)
+		Fx.ring(enemies_root, origin, Color(0.95, 0.18, 0.18), 2.4, 0.60)
 		Sound.play("wave")
 	)
-	tw.tween_property(heart, "global_position", rise_end, 1.55) \
+	tw.tween_property(heart, "global_position", rise_end, 1.90) \
 		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
-	tw.parallel().tween_property(heart, "scale", Vector3.ONE * 1.05, 1.55)
-	tw.parallel().tween_property(heart, "rotation:y", 1.8, 1.55)
+	tw.parallel().tween_property(heart, "scale", Vector3.ONE * 1.05, 1.90)
+	tw.parallel().tween_property(heart, "rotation:y", 1.8, 1.90)
 	tw.tween_callback(func() -> void:
-		_flash_info("熔心之主的心脏破浆而出！紫晶与熔火交织，正飞向终焉水晶……")
+		_flash_info("熔心之主的心脏破浆而出！赤红晶心与熔火交织，正缓缓飞向终焉水晶……")
 		_info_hold = 2.6
 		if enemies_root != null and is_instance_valid(enemies_root):
-			Fx.ring(enemies_root, origin, Color(0.78, 0.38, 1.0), 3.6, 0.8)
-			Fx.flash(enemies_root, rise_end, Color(0.86, 0.42, 1.0), 1.8, 0.45)
+			Fx.ring(enemies_root, origin, Color(1.0, 0.26, 0.14), 3.6, 0.8)
+			Fx.flash(enemies_root, rise_end, Color(1.0, 0.42, 0.20), 1.8, 0.45)
 		Sound.play("levelup")
 	)
-	# 先抬升划出一道弧线，再俯冲扑向基地水晶
-	tw.tween_property(heart, "global_position", arc_mid, 0.90).set_ease(Tween.EASE_OUT)
-	tw.parallel().tween_property(heart, "rotation:y", 3.6, 0.90)
-	tw.tween_property(heart, "global_position", target, 0.95) \
-		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_CUBIC)
-	tw.parallel().tween_property(heart, "rotation:y", 5.2, 0.95)
-	tw.tween_callback(_absorb_boss_heart)
-	tw.tween_interval(1.15)
+	# 先抬升划出一道弧线，再缓缓扑向基地水晶
+	tw.tween_property(heart, "global_position", arc_mid, 1.25).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(heart, "rotation:y", 3.6, 1.25)
+	tw.tween_property(heart, "global_position", target, 1.35) \
+		.set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
+	tw.parallel().tween_property(heart, "rotation:y", 5.2, 1.35)
+	# 抵达水晶后慢慢融进去，融完才爆发光波清场
+	tw.tween_callback(func() -> void:
+		_start_heart_fusion(heart, target)
+	)
+	tw.tween_interval(2.60)
 	tw.tween_callback(func() -> void:
 		_finale_active = false
 		if not game_over and wave_active and get_tree().get_nodes_in_group("enemies").is_empty():
@@ -2130,6 +2231,26 @@ func _spawn_boss_heart(origin: Vector3) -> Node3D:
 	return heart
 
 
+## 心脏贴合水晶后慢慢熔入晶核（约 1.45 秒），融完才由 _absorb_boss_heart 爆发光波清场
+func _start_heart_fusion(heart: Node3D, target: Vector3) -> void:
+	if heart == null or not is_instance_valid(heart):
+		return
+	_flash_info("赤红心脏贴上了终焉水晶……正在一点点融进晶核")
+	_info_hold = 2.4
+	Sound.play("levelup", -6.0)
+	var tw := heart.create_tween()
+	tw.tween_property(heart, "global_position", target - Vector3(0.0, 0.85, 0.0), 1.45) \
+		.set_ease(Tween.EASE_IN_OUT)
+	tw.parallel().tween_property(heart, "scale", Vector3.ONE * 0.55, 1.45)
+	tw.parallel().tween_property(heart, "rotation:y", 7.2, 1.45)
+	tw.tween_callback(func() -> void:
+		if enemies_root != null and is_instance_valid(enemies_root):
+			Fx.ring(enemies_root, target, Color(1.0, 0.30, 0.12), 2.6, 0.8)
+			Fx.flash(enemies_root, target, Color(1.0, 0.45, 0.18), 1.4, 0.45)
+	)
+	tw.tween_callback(_absorb_boss_heart)
+
+
 func _absorb_boss_heart() -> void:
 	var heart := _heart_node
 	_heart_node = null
@@ -2137,11 +2258,11 @@ func _absorb_boss_heart() -> void:
 		return
 	var p := grid.crystal_world_position()
 	grid.empower_crystal()
-	Fx.flash(self, p, Color(0.90, 0.72, 1.0), 3.8, 0.75)
+	Fx.flash(self, p, Color(1.0, 0.52, 0.28), 3.8, 0.75)
 	Fx.flash(self, p, grid._crystal_glow, 3.0, 0.65)
 	Fx.ring(self, p, Color(1.0, 0.78, 0.30), 6.8, 1.25)
-	Fx.ring(self, p, Color(0.80, 0.40, 1.0), 5.4, 1.05)
-	Fx.bolt_burst(self, p, Color(0.86, 0.55, 1.0), 4.0, 0.55)
+	Fx.ring(self, p, Color(1.0, 0.26, 0.14), 5.4, 1.05)
+	Fx.bolt_burst(self, p, Color(1.0, 0.38, 0.16), 4.0, 0.55)
 	Sound.play("levelup")
 	Sound.play("wave")
 	# 水晶被心脏强化：顺带回补一点焰心（生命），并给出清晰提示
@@ -2155,11 +2276,11 @@ func _absorb_boss_heart() -> void:
 	_purge_all_enemies()
 	Fx.damage_number(self, p + Vector3(0.0, 3.2, 0.0), "恭喜通关!",
 		Color(1.0, 0.92, 0.55), true)
-	_flash_info("恭喜通关！净化光波清除了地图上所有蚀者，熔心之主的心脏已融入终焉水晶，世界得救了")
+	_flash_info("恭喜通关！净化光波清除了地图上所有蚀者，熔心之主的赤红心脏已融入终焉水晶，世界得救了")
 	_info_hold = 5.5
 	if heart != null and is_instance_valid(heart):
 		var melt := heart.create_tween()
-		melt.tween_property(heart, "scale", Vector3.ONE * 0.02, 0.45) \
+		melt.tween_property(heart, "scale", Vector3.ONE * 0.02, 0.35) \
 			.set_ease(Tween.EASE_IN)
 		melt.tween_callback(heart.queue_free)
 
@@ -2194,7 +2315,7 @@ func _play_victory_light_wave(p: Vector3) -> void:
 	tw.chain().tween_callback(wave.queue_free)
 	Fx.flash(self, p, Color(1.0, 0.95, 0.82), 7.0, 0.75)
 	Fx.ring(self, p, Color(1.0, 0.88, 0.50), 22.0, 1.10)
-	Fx.ring(self, p, Color(0.86, 0.60, 1.0), 32.0, 1.30)
+	Fx.ring(self, p, Color(1.0, 0.34, 0.16), 32.0, 1.30)
 	Sound.play("explosion", -6.0)
 	Sound.play("wave")
 	_shake_camera(0.28, 0.65)
@@ -2222,17 +2343,56 @@ func choose_card(id: String) -> void:
 		_pending_end_after_cards = false
 		_finish_chapter()
 		return
+	# 地图切换补选遗物：一次选完继续弹下一张，全部补完再提示
+	if _backfill_picks_left > 0:
+		_backfill_picks_left -= 1
+		if _backfill_picks_left > 0:
+			call_deferred("_offer_backfill_card")
+		else:
+			_flash_info("已补齐前面章节缺失的遗物（共补选 %d 张）" % _backfill_total)
+			_backfill_total = 0
 	_save_run()
+
+
+## 地图切换补选遗物：每选一张少一张，直到把前面章节缺的次数补满
+func _offer_backfill_card() -> void:
+	if _backfill_picks_left <= 0 or ui == null:
+		return
+	var cards := Cards.offer(3, taken_cards)
+	if cards.is_empty():
+		_backfill_picks_left = 0
+		return
+	ui.show_cards(cards, "补选遗物（还差 %d 张）—— 选择一张强化卡" % _backfill_picks_left)
+
+
+## 目标章节之前「本该已经拿到」的遗物数量：前面每张地图各给 RELIC_WAVES.size() 次
+func _expected_relics_before(id: String) -> int:
+	var n := 0
+	for mid in MapDefs.ids():
+		if mid == id:
+			break
+		n += RELIC_WAVES.size()
+	return n
+
+
+## 当前已拿遗物数量（taken_cards 各卡次数之和）
+func _owned_relic_count() -> int:
+	var n := 0
+	for v in taken_cards.values():
+		n += int(v)
+	return n
 
 # ---------------------------------------------------------------- 地图切换
 
 ## 切换到指定地图：重载唯一的游戏场景，目标地图靠 MapDefs.pending_id 传递。
 ## 金币 / 焰心 / 波次 / 塔都从头开始，但遗物（buff + 已拿卡牌计数）打包进 GameState 带走。
+## 如果是靠地图切换工具跳到后面的章节、前面章节的遗物没拿够，新地图开场会用三选一逐次补选。
 func go_to_map(id: String) -> void:
 	if not MapDefs.has(id):
 		push_warning("Main: 未知地图 id = %s" % id)
 		return
 	GameState.carry_relics(GameState.buffs, taken_cards)
+	GameState.pending_relic_picks = maxi(_expected_relics_before(id) - _owned_relic_count(), 0)
 	MapDefs.pending_id = id
 	get_tree().paused = false
 	Engine.time_scale = 1.0
@@ -2271,6 +2431,8 @@ func _debug_prepare(target: int) -> void:
 	_pending_unlock_msg = ""
 	spawn_queue.clear()
 	spawn_timer = 0.0
+	spawn_interval = 0.0
+	spawn_infinite = false
 	game_over = false
 	won = false
 	GameState.running = true
@@ -2296,13 +2458,15 @@ func debug_clear_enemies() -> void:
 	_debug_clear_units()
 	spawn_queue.clear()
 	spawn_timer = 0.0
+	spawn_interval = 0.0
+	spawn_infinite = false
 	_flash_info("测试：已清空场上敌人")
 
 
 ## 直接移除场上所有敌人与飞行中的子弹（不走伤害结算，不给金币 / 击杀数）
 func _debug_clear_units() -> void:
 	_clear_fog()
-	_clear_fire_walls()
+	_clear_rock_seals()
 	for e in get_tree().get_nodes_in_group("enemies"):
 		if e != null and is_instance_valid(e):
 			e.queue_free()
@@ -2401,7 +2565,11 @@ func _process(delta: float) -> void:
 		LavaBossHeart.animate(_heart_node, _heart_t)
 
 	if wave_active and not game_over:
-		if spawn_queue.size() > 0:
+		# 第三关终波：熔心之主还活着且主队列出完时，立刻补下一批常规怪（无限出怪）；
+		# 它倒下 / 终章过场开始后不再补，等过场结束由 _end_wave() 收尾
+		if not _finale_active and spawn_infinite and spawn_queue.is_empty() and _lava_boss_alive():
+			spawn_queue = Waves.endless_batch(GameState.wave, _wave_opts())
+		if spawn_queue.size() > 0 and not _finale_active:
 			spawn_timer -= delta
 			if spawn_timer <= 0.0:
 				if get_tree().get_nodes_in_group("enemies").size() >= MAX_LIVE_ENEMIES:
@@ -2409,7 +2577,7 @@ func _process(delta: float) -> void:
 					spawn_timer = SPAWN_RETRY
 				else:
 					_spawn_next()
-					spawn_timer = Waves.interval(GameState.wave)
+					spawn_timer = spawn_interval
 		else:
 			# 第三关 boss 的沉没 / 心脏过场期间先别结算波次，等演出放完
 			if not _finale_active and get_tree().get_nodes_in_group("enemies").size() == 0:

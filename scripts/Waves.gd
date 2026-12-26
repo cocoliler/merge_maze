@@ -53,6 +53,27 @@ static func interval(wave: int) -> float:
 	return maxf(0.80 - 0.045 * float(wave - 1), 0.32)
 
 
+## 熔心之主终波「无限出怪」的节奏：每批队列（约 104 只）平均摊到约这么多秒里出完。
+## 常规间隔 0.395 秒 => 40 秒就把一批倒完；均摊后约 0.82 秒一只，整场压力拉平。
+const LAVA_WAVE_SPREAD := 85.0
+
+
+## 终波是不是「无限出怪」：目前只有炎龙洞穴熔心之主压轴（lava_boss）的终波。
+## 主队列出完就补下一批常规怪（endless_batch），直到熔心之主被击败、终章过场开始为止。
+static func is_endless_wave(wave: int, opts: Dictionary = {}) -> bool:
+	return is_big_boss_wave(wave) and big_boss_kind(opts) == Enemy.Kind.VOLCANO_BOSS
+
+
+## 实际出怪间隔（由 Main 在开波时按首批队列长度算一次并缓存）：
+## 熔心之主终波按「首批总数 ÷ LAVA_WAVE_SPREAD」均摊，与常规间隔取较大者；
+## 后续无限补充的批次沿用同一个间隔，压力全程平均；其余地图 / 波次保持 interval(wave)。
+static func spawn_interval(wave: int, plan_size: int, opts: Dictionary = {}) -> float:
+	var base := interval(wave)
+	if is_endless_wave(wave, opts):
+		return maxf(base, LAVA_WAVE_SPREAD / float(maxi(plan_size, 1)))
+	return base
+
+
 ## 「入口驻守」时长：这一波出怪总时长的一半（plan_size 含首领自己那一只）。
 ## 霜渊的雪人王开波就登场、蹲在入口滚雪球，等到这一波出一半才动身往里走 ——
 ## 所以它滚的球里装的正是这半波刚从洞口出来的杂兵，而不是已经在半路上的漏网之鱼。
@@ -65,8 +86,10 @@ static func is_big_boss_wave(wave: int) -> bool:
 	return wave == TOTAL or (wave > 0 and wave % 10 == 0)
 
 
-## 该波是不是小首领波（每 5 波，大首领波除外）
-static func is_mini_boss_wave(wave: int) -> bool:
+## 该波是不是小首领波（每 5 波，大首领波除外；地图可用 no_mini_boss 关掉）
+static func is_mini_boss_wave(wave: int, opts: Dictionary = {}) -> bool:
+	if bool(opts.get("no_mini_boss", false)):
+		return false
 	return wave > 0 and wave % 5 == 0 and not is_big_boss_wave(wave)
 
 
@@ -84,7 +107,7 @@ static func mini_boss_kind(opts: Dictionary = {}) -> int:
 static func boss_name(wave: int, opts: Dictionary = {}) -> String:
 	if is_big_boss_wave(wave):
 		return str(Enemy.DATA[big_boss_kind(opts)]["name"])
-	if is_mini_boss_wave(wave):
+	if is_mini_boss_wave(wave, opts):
 		return str(Enemy.DATA[mini_boss_kind(opts)]["name"])
 	return ""
 
@@ -97,10 +120,10 @@ static func boss_name(wave: int, opts: Dictionary = {}) -> String:
 ##                 比碎冰者更少：每波最多 3 只，第 4 波起出现。
 ##   "frostling"   本图有霜崽（冰原小怪）→ 混入小杂兵，每波最多 8 只，第 2 波起出现。
 ##                 它**自己砸不开冰面**，要等碎冰者把湖凿开以后才走水下段。
-##   "hellfire"    本图是炎龙洞穴 → 第 2 波起混入熔岩恶魔，每波最多 2 只。
+##   "hellfire"    本图是炎龙洞穴 → 第 6 波起混入熔岩恶魔，每波最多 2 只。
 ##   "fireimp"     本图是炎龙洞穴 → 火苗小鬼从第 1 波就混编，每波最多 10 只（快、脆、量大）。
-##   "magmagolem"  本图是炎龙洞穴 → 岩石重甲的炎岩巨魔从第 3 波起出现，每波最多 3 只。
-##   "firebat"     本图是炎龙洞穴 → 会点火墙的飞行辅助「火翼蝠魔」从第 4 波起出现，
+##   "magmagolem"  本图是炎龙洞穴 → 岩石重甲的炎岩巨魔从第 6 波起出现，每波最多 3 只。
+##   "firebat"     本图是炎龙洞穴 → 飞行辅助「火翼蝠魔」从第 4 波起出现，
 ##                 每波最多 2 只。它不沿路走，会直线飞向基地。
 ##   "big_boss"    第 10 波（以及无尽每 10 波）的压轴首领换成谁，默认 Enemy.Kind.BOSS。
 ##                 霜渊用 Enemy.Kind.SNOWKING（雪人王：丢雪球压塔攻速）。
@@ -129,17 +152,19 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 		# 体型小、跑得快，靠数量压人：上限 8 只，别把一波塞成「霜崽海」
 		for i in range(clampi(n - 1, 2, 8)):
 			list.append(Enemy.Kind.FROSTLING)
-	if hellfire and n >= 2:
-		# 熔岩恶魔是高护甲精英，数量不能多；第 2 波先来 1 只，第 3 波起最多 2 只
-		for i in range(clampi(n - 1, 1, 2)):
+	if hellfire and n >= 6:
+		# 巨型怪（熔岩恶魔）延后到第 6 波起：高护甲精英，数量不能多；
+		# 第 6 波先来 1 只，第 7 波起最多 2 只
+		for i in range(clampi(n - 5, 1, 2)):
 			list.append(Enemy.Kind.HELLDEMON)
 	if fireimp:
 		# 火苗小鬼是本图的常规杂兵：第 1 波就混进来，按波次递增，上限 10 只
 		for i in range(clampi(n + 1, 3, 10)):
 			list.append(Enemy.Kind.FIREIMP)
-	if golem and n >= 3:
-		# 炎岩巨魔：护甲 25% 的慢速石墙，数量必须压住；第 3 波 1 只，第 5 波起最多 3 只
-		for i in range(clampi(n - 2, 1, 3)):
+	if golem and n >= 6:
+		# 巨型怪（炎岩巨魔）延后到第 6 波起：护甲 25% 的慢速石墙，数量必须压住；
+		# 第 6 波 1 只，第 7 波 2 只，第 8 波起最多 3 只
+		for i in range(clampi(n - 5, 1, 3)):
 			list.append(Enemy.Kind.MAGMAGOLEM)
 	if firebat and n >= 4:
 		# 火翼蝠魔：会封掉一侧塔火的飞行辅助，多只会变成「两边的塔都被封」，
@@ -169,13 +194,14 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 	list.shuffle()
 
 	if is_big_boss_wave(n):
-		# 最后一波（以及无尽模式每 10 波）：重甲开路 + 1 个小首领护卫 + 压轴首领
+		# 最后一波：重甲开路 + 压轴首领；除第三关（无小首领）外再带 1 个小首领护卫
 		# 大小首领都按地图换（霜渊是霜松 + 雪人王），没配置就是原来的通用首领
 		# 2026-12-24：重甲护卫 n-3（第 10 波 7 只）→ n/3 上限 4（第 10 波 3 只），
 		# 不再让终波在双首领之外再多叠一倍重甲；小首领波仍保持 2 只。
 		for i in range(clampi(n / 3, 2, 4)):
 			list.append(Enemy.Kind.TANK)
-		list.append(mini_kind)
+		if not bool(opts.get("no_mini_boss", false)):
+			list.append(mini_kind)
 		# 会「入口驻守」的首领（霜渊的雪人王）**第一个登场**：它蹲在洞口滚雪球，
 		# 等这波出一半才动身；熔心之主（lava_boss）也排第一：开波就从熔岩湖现身并开始召唤。
 		# 标记都写在 EnemyData 里，别的图想这么玩也只需要打标记。
@@ -187,12 +213,31 @@ static func plan(wave: int, opts: Dictionary = {}) -> Array:
 			# 前半程雾已经铺好了，玩家先被雾里"看不见、打不到"的怪摸一段；
 			# 等它本人上路，再开始给周围的怪叠强化 —— 节奏是「先雾、再首领、最后强化」。
 			list.insert(int(list.size() * 0.5), boss_kind)
-	elif is_mini_boss_wave(n):
+	elif is_mini_boss_wave(n, opts):
 		# 每 5 波：重甲开路 + 小首领（霜渊是霜松）
 		for i in range(clampi(n - 3, 2, 8)):
 			list.append(Enemy.Kind.TANK)
 		list.append(mini_kind)
 
+	return list
+
+
+## 终波无限出怪：主队列出完后补上的下一批常规怪。
+## 复用 plan(wave, opts) 的当波构成，再把首领（大 / 小首领、入口驻守型、熔心之主）全部剔掉，
+## 保证不会重复刷出首领；极端情况下兜底为同波次规模的小兵。plan() 已洗好牌，直接返回即可。
+static func endless_batch(wave: int, opts: Dictionary = {}) -> Array:
+	var boss_kind := big_boss_kind(opts)
+	var mini_kind := mini_boss_kind(opts)
+	var list: Array = []
+	for k in plan(wave, opts):
+		if k == boss_kind or k == mini_kind:
+			continue
+		if bool(Enemy.DATA[k].get("entrance_wait", false)) or bool(Enemy.DATA[k].get("lava_boss", false)):
+			continue
+		list.append(k)
+	if list.is_empty():
+		for i in range(6 + maxi(wave, 1) * 2):
+			list.append(Enemy.Kind.GRUNT)
 	return list
 
 

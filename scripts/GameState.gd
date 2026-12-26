@@ -77,6 +77,10 @@ var pending_run_restore: Dictionary = {}
 var carried_buffs: Dictionary = {}
 var carried_cards: Dictionary = {}
 
+## 地图切换工具「补选遗物」：跳到较后章节时，前面章节缺的遗物次数记在这里；
+## 新场景 _ready() 取走后用三选一面板逐次补选完再清零。不随 reset() 清掉。
+var pending_relic_picks: int = 0
+
 
 ## 切图前打包遗物；deep copy 防止下一场景 reset() 把同一份字典清空。
 func carry_relics(buffs_in: Dictionary, cards_in: Dictionary) -> void:

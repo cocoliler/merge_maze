@@ -13,6 +13,7 @@ var lbl_lives: Label
 var lbl_gold: Label
 var lbl_buff: Label
 var lbl_info: Label
+var info_scroll: ScrollContainer
 var info_panel: Panel
 var info_show_btn: Button
 var lbl_hint: Label
@@ -530,11 +531,28 @@ func _build_info() -> void:
 	hide_btn.pressed.connect(_toggle_info_panel)
 	head.add_child(hide_btn)
 
+	# 情报正文单独包一层竖向滚动：标题行和「升级 / 出售」按钮保持固定，
+	# 文字多时只滚正文，不再因为超出 250 高被裁掉看不全。
+	info_scroll = ScrollContainer.new()
+	info_scroll.name = "InfoScroll"
+	info_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	info_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	info_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	vb.add_child(info_scroll)
+
+	var vbar := info_scroll.get_v_scroll_bar()
+	vbar.custom_minimum_size = Vector2(8, 0)
+	vbar.add_theme_stylebox_override("scroll",
+		_round_style(Color(0.06, 0.09, 0.14, 0.92), Color(0.28, 0.42, 0.64, 0.85), 1, 4))
+	vbar.add_theme_stylebox_override("grabber",
+		_round_style(Color(0.34, 0.52, 0.78, 0.95), Color(0.58, 0.76, 1.0, 0.9), 1, 3))
+
 	lbl_info = Label.new()
 	lbl_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_info.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	lbl_info.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vb.add_child(lbl_info)
+	lbl_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_scroll.add_child(lbl_info)
 
 	# 选中塔时才出现的两个操作按钮：花金币升级 / 出售
 	info_actions = HBoxContainer.new()
@@ -1437,7 +1455,7 @@ func _build_map_switch() -> void:
 	vb.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "点一下立即切换（重载场景）。金币 / 生命按新开一局算，不继承。"
+	sub.text = "点一下立即切换（重载场景）。金币 / 生命按新开一局算，不继承；跳到后面的章节会自动补选前面章节缺的遗物。"
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_color_override("font_color", Color(0.72, 0.80, 0.90))
@@ -2326,9 +2344,13 @@ func _boss_intro_data(kind: int, wave: int, opts: Dictionary) -> Dictionary:
 			sections.append({
 				"demo": "lava_summon",
 				"title": "召唤小怪与水晶能量",
-				"text": "登场 %.1f 秒后首次召唤，之后每 %.1f 秒从两条入口交替放出 %d 只小怪（小鬼 / 疾行者 / 盾卫）。每击杀 1 只非首领敌人（波次小怪和召唤物都算）水晶能量 +1，满 %d 只触发「水晶能量爆发」；召唤物击杀不掉金币，但计入充能。" % [
+				"text": "登场 %.1f 秒后首次召唤，之后每 %.1f 秒从两条入口交替放出 %d 只小怪（小鬼 / 疾行者 / 盾卫）。每击杀 1 只非首领敌人（波次小怪和召唤物都算）水晶能量 +1，满 %d 只触发「水晶能量爆发」；召唤物击杀不掉金币，但计入充能。第 10 波的小怪会按固定节奏无限补充（每批构成同第 10 波、不含首领），直到熔心之主被击败才停止。此外它从一阶段起每 %.0f 秒「熔火战吼」一次，让场上所有怪物（不限距离）移速 +%.0f%% 持续 %.0f 秒（二阶段间隔 ×%.2f）。" % [
 					float(EnemyData.LAVA_BOSS_FIRST_SUMMON), float(EnemyData.LAVA_BOSS_SUMMON_INTERVAL),
-					int(EnemyData.LAVA_BOSS_SUMMON_COUNT), int(EnemyData.LAVA_BOSS_KILLS_REQUIRED)],
+					int(EnemyData.LAVA_BOSS_SUMMON_COUNT), int(EnemyData.LAVA_BOSS_KILLS_REQUIRED),
+					float(EnemyData.LAVA_BOSS_WARCRY_INTERVAL),
+					float(EnemyData.LAVA_BOSS_WARCRY_HASTE) * 100.0,
+					float(EnemyData.LAVA_BOSS_WARCRY_TIME),
+					float(EnemyData.LAVA_BOSS_P2_WARCRY_COEF)],
 			})
 			sections.append({
 				"demo": "lava_stun",
@@ -2739,6 +2761,9 @@ func _preview_short(full: String) -> String:
 func set_info(text: String) -> void:
 	if lbl_info != null and lbl_info.text != text:
 		lbl_info.text = text
+		# 换了新情报（悬停到别的塔 / 新的波次提示）就回到顶部，免得新内容藏在下方
+		if info_scroll != null and is_instance_valid(info_scroll):
+			info_scroll.scroll_vertical = 0
 
 
 ## 选中塔时刷新信息面板下方的「升级 / 出售」按钮；没选中就隐藏
@@ -2899,7 +2924,7 @@ func _on_popup_sell() -> void:
 
 # ---------------------------------------------------------------- 卡牌 / 结算
 
-func show_cards(cards: Array) -> void:
+func show_cards(cards: Array, title_override: String = "") -> void:
 	# 变异面板可能正开着（它也暂停游戏）：先正常收掉，避免两层遮罩叠在一起。
 	# 用 close_mutation_panel 而不是直接改 visible，否则它留下的暂停状态没人恢复。
 	close_mutation_panel()
@@ -2914,7 +2939,10 @@ func show_cards(cards: Array) -> void:
 		card_box.add_child(b)
 	var t = card_root.get_meta("title", null)
 	if t != null:
-		t.text = "第 %d 波结束 —— 选择一张强化卡" % GameState.wave
+		if title_override != "":
+			t.text = title_override
+		else:
+			t.text = "第 %d 波结束 —— 选择一张强化卡" % GameState.wave
 	card_root.visible = true
 
 
@@ -3084,6 +3112,7 @@ func _on_restart() -> void:
 	Engine.time_scale = 1.0
 	GameState.reset()
 	GameState.clear_run_save()
+	GameState.pending_relic_picks = 0
 	# 重开当前地图：场景文件里不存地图 id，必须把当前图写回 pending_id，
 	# 否则 reload 后会掉回默认地图（第二张图重开会莫名其妙回到裂谷）
 	if main != null:

@@ -1,21 +1,37 @@
 extends Node
-## 程序化音效系统：不依赖外部音频文件，用代码合成短音效。
-## 通过 autoload 注册为单例 Sound，任意处调用 Sound.play("shoot") 即可。
+## 音效系统：塔攻击改为 assets/audio/towers/ 下的真实 OGG（King's Rush 纯塔发射音，
+## 无人声、按塔型分派、多随机变体）；UI / 命中 / 爆炸等通用提示音仍由代码合成。
+## 通过 autoload 注册为单例 Sound，通用音效调 Sound.play("hit")，
+## 塔开火调 Sound.play_tower_attack(kind, volume_db)。
 ##
 ## 音色约定（避免刺耳）：
-##   - 基频都压在中低频（约 50~600Hz），不再用 1kHz 上下的纯高频正弦；
-##   - 每个音效首尾都做 2~25ms 淡入淡出 + 峰值归一化，避免硬起音「啪」声和削波失真；
+##   - 合成基频都压在中低频（约 50~600Hz），不再用 1kHz 上下的纯高频正弦；
+##   - 每个合成音效首尾都做 2~25ms 淡入淡出 + 峰值归一化，避免硬起音「啪」声和削波失真；
 ##   - 噪声类（爆炸 / 死亡）先经过低通滤成闷响的棕噪，不再直接播放白噪嘶声；
-##   - play() 额外加统一衰减，想整体调音量只改 MASTER_TRIM_DB。
+##   - play() 额外加统一衰减，想整体调音量只改 MASTER_TRIM_DB；真实塔音另加 TOWER_TRIM_DB。
 
 const SAMPLE_RATE := 22050
 ## 同时存在的播放器上限：子弹密集时如果无限 new 会一直堆节点
-const MAX_PLAYERS := 12
+const MAX_PLAYERS := 20
 ## 全局音量微调：合成音色本身已经变柔，这里再整体压一点，避免叠音时发冲
 const MASTER_TRIM_DB := -2.0
+## 真实录音比合成音更响更亮，塔攻击音整体再压低，密集开火时不盖住其它音效
+const TOWER_TRIM_DB := -6.0
+## 单塔型额外衰减：炮塔实测均值 -17.4dB / 峰值 -1.6dB，是 7 组里最响的；
+## 雷电塔与毒瓶塔高频尖、听感冲，单独再压一点（其余塔为 0 不动）
+const TOWER_KIND_TRIM_DB := {
+	TowerData.Kind.CANNON: -7.0,
+	TowerData.Kind.TESLA: -4.0,
+	TowerData.Kind.POISON: -4.0,
+}
+## 同类型塔连续开火的最小间隔（秒）：避免高攻速变异把播放器叠爆
+const TOWER_ATTACK_COOLDOWN := 0.045
+const TOWER_DIR := "res://assets/audio/towers"
 
 var _players: Array[AudioStreamPlayer] = []
 var _streams: Dictionary = {}
+var _tower_attacks: Dictionary = {}
+var _tower_last_ms: Dictionary = {}
 
 
 func _ready() -> void:
@@ -32,6 +48,88 @@ func _ready() -> void:
 		"coin": _coin(),
 		"death": _death(),
 	}
+	_load_tower_attacks()
+
+
+## 按塔类型加载纯发射音（全部不含人声，语音独立在 kr_voice_* / kr_<unit>_* 中）
+func _load_tower_attacks() -> void:
+	var groups := {
+		"arrow": [
+			"kr6_sfx_towers_archerGarrison_basicAttack_cast_var2_v1.ogg",
+			"kr6_sfx_towers_archerGarrison_basicAttack_cast_var3_v1.ogg",
+			"kr6_sfx_towers_archerGarrison_basicAttack_cast_var4_v1.ogg",
+			"kr6_sfx_towers_archerGarrison_basicAttack_cast_var5_v1.ogg",
+			"kr6_sfx_towers_archerGarrison_basicAttack_cast_var6_v1.ogg",
+		],
+		"cannon": [
+			"kr6_sfx_towers_dwarvenCulverin_basicAttack_var1_v1.ogg",
+			"kr6_sfx_towers_dwarvenCulverin_basicAttack_var2_v1.ogg",
+			"kr6_sfx_towers_dwarvenCulverin_basicAttack_var3_v1.ogg",
+		],
+		"frost": [
+			"kr6_sfx_towers_arcaneForger_basicAttack_cast_var1_v1.ogg",
+			"kr6_sfx_towers_arcaneForger_basicAttack_cast_var2_v1.ogg",
+			"kr6_sfx_towers_arcaneForger_basicAttack_cast_var3_v1.ogg",
+		],
+		"tesla": [
+			"kr6_sfx_towers_sunrayMaster_basicAttack_rapidFire_var1_v1.ogg",
+			"kr6_sfx_towers_sunrayMaster_basicAttack_rapidFire_var2_v1.ogg",
+			"kr6_sfx_towers_sunrayMaster_basicAttack_rapidFire_var3_v1.ogg",
+			"kr6_sfx_towers_sunrayMaster_basicAttack_rapidFire_var4_v1.ogg",
+		],
+		"flame": [
+			"kr6_sfx_towers_sentryWatchtower_basicAttack_cast_var1_v1.ogg",
+			"kr6_sfx_towers_sentryWatchtower_basicAttack_cast_var2_v1.ogg",
+			"kr6_sfx_towers_sentryWatchtower_basicAttack_cast_var3_v1.ogg",
+		],
+		"poison": [
+			"kr6_sfx_towers_alchemistShack_basicAttack_cast_var1_v1.ogg",
+			"kr6_sfx_towers_alchemistShack_basicAttack_cast_var2_v1.ogg",
+			"kr6_sfx_towers_alchemistShack_basicAttack_cast_var3_v1.ogg",
+		],
+		"miner": [
+			"kr6_sfx_towers_royalCatapult_basicAttack_cast_var1_v1.ogg",
+			"kr6_sfx_towers_royalCatapult_basicAttack_cast_var2_v1.ogg",
+			"kr6_sfx_towers_royalCatapult_basicAttack_cast_var3_v1.ogg",
+		],
+	}
+	for key in groups.keys():
+		var arr: Array[AudioStream] = []
+		for name in groups[key]:
+			var s: AudioStream = load(TOWER_DIR + "/" + name)
+			if s != null:
+				arr.append(s)
+		if not arr.is_empty():
+			_tower_attacks[key] = arr
+	# 兼容旧调用：Sound.play("shoot") 也走真实箭塔发射音
+	if _tower_attacks.has("arrow"):
+		_streams["shoot"] = (_tower_attacks["arrow"] as Array[AudioStream])[0]
+
+
+## 塔开火音效：按塔型随机挑一个变体并轻微变调，避免连发听起来机械重复
+func play_tower_attack(kind: int = TowerData.Kind.ARROW, volume_db: float = 0.0) -> void:
+	var key := "arrow"
+	match kind:
+		TowerData.Kind.CANNON: key = "cannon"
+		TowerData.Kind.FROST: key = "frost"
+		TowerData.Kind.TESLA: key = "tesla"
+		TowerData.Kind.FLAME: key = "flame"
+		TowerData.Kind.POISON: key = "poison"
+		TowerData.Kind.MINER: key = "miner"
+	var arr: Array = _tower_attacks.get(key, [])
+	if arr.is_empty():
+		return
+	var now := Time.get_ticks_msec()
+	var last := int(_tower_last_ms.get(key, -10000))
+	if now - last < int(TOWER_ATTACK_COOLDOWN * 1000.0):
+		return
+	_tower_last_ms[key] = now
+	var s: AudioStream = arr[randi() % arr.size()]
+	var p := _get_player()
+	p.stream = s
+	p.volume_db = volume_db + MASTER_TRIM_DB + TOWER_TRIM_DB + float(TOWER_KIND_TRIM_DB.get(kind, 0.0))
+	p.pitch_scale = randf_range(0.96, 1.04)
+	p.play()
 
 
 ## 播放音效；若同时播放过多会自动加新播放器
@@ -42,6 +140,7 @@ func play(sound_name: String, volume_db: float = 0.0) -> void:
 	var p := _get_player()
 	p.stream = s
 	p.volume_db = volume_db + MASTER_TRIM_DB
+	p.pitch_scale = 1.0
 	p.play()
 
 

@@ -3,33 +3,34 @@ class_name LavaBossHeart
 ## 熔心之主的心脏：第三关 boss 沉入岩浆后从湖底升起的 3D 过场模型。
 ##
 ## 参考用户给的紫红双角心脏像素图，但不是照搬：改用 LavaBossModel 同一套
-## 低面数 3D 造型语言重新组合 —— 紫晶心体 + 黑曜石背甲与棱刺 + 铜金弯角与箍环 +
-## 熔岩裂缝与炽热核心 + 两侧晶刺触须 + 尖底晶柱，和骷髅熔心之主是一套东西。
+## 低面数 3D 造型语言重新组合 —— 赤红晶心（带暗紫余韵，贴着火山的炽热环境）+
+## 黑曜石背甲与棱刺 + 铜金弯角与箍环 + 熔岩裂缝与炽热核心 + 两侧晶刺触须 + 尖底晶柱，
+## 和骷髅熔心之主是一套东西。
 ## 入场 / 升空 / 飞向水晶 / 融合由 Main.play_lava_boss_heart_finale() 驱动。
 
-const HEART := Color(0.48, 0.24, 0.66)
-const HEART_LIGHT := Color(0.80, 0.64, 0.98)
-const HEART_DEEP := Color(0.26, 0.11, 0.42)
-const HEART_SHADOW := Color(0.13, 0.05, 0.22)
+const HEART := Color(0.80, 0.14, 0.18)
+const HEART_LIGHT := Color(1.0, 0.44, 0.34)
+const HEART_DEEP := Color(0.44, 0.06, 0.14)
+const HEART_SHADOW := Color(0.20, 0.03, 0.07)
 const OBSIDIAN := Color(0.13, 0.14, 0.20)
 const BRONZE := Color(0.36, 0.21, 0.10)
 const BRONZE_LIGHT := Color(0.58, 0.36, 0.16)
 const GOLD := Color(0.86, 0.58, 0.22)
-const FISSURE := Color(0.95, 0.28, 0.04)
-const GLOW := Color(1.0, 0.42, 0.06)
-const GLOW_HOT := Color(1.0, 0.74, 0.24)
-const CORE_RED := Color(1.0, 0.20, 0.32)
+const FISSURE := Color(0.98, 0.24, 0.04)
+const GLOW := Color(1.0, 0.36, 0.04)
+const GLOW_HOT := Color(1.0, 0.72, 0.20)
+const CORE_RED := Color(1.0, 0.14, 0.20)
 
 
 static func build(s: float = 1.0) -> Node3D:
 	var root := Node3D.new()
 	root.name = "BossHeart"
 	var mats := {
-		"heart": _make_mat(HEART, 0.28, Color(0.42, 0.14, 0.75), 0.42),
-		"heart_light": _make_mat(HEART_LIGHT, 0.20, Color(0.72, 0.50, 1.0), 0.85),
-		"heart_deep": _make_mat(HEART_DEEP, 0.42, Color(0.35, 0.10, 0.62), 0.22),
+		"heart": _make_mat(HEART, 0.28, Color(0.86, 0.10, 0.16), 0.52),
+		"heart_light": _make_mat(HEART_LIGHT, 0.20, Color(1.0, 0.34, 0.20), 0.90),
+		"heart_deep": _make_mat(HEART_DEEP, 0.42, Color(0.60, 0.06, 0.12), 0.28),
 		"heart_shadow": _make_mat(HEART_SHADOW, 0.72),
-		"obsidian": _make_mat(OBSIDIAN, 0.24, Color(0.26, 0.34, 0.58), 0.26),
+		"obsidian": _make_mat(OBSIDIAN, 0.24, Color(0.52, 0.12, 0.06), 0.28),
 		"bronze": _make_mat(BRONZE, 0.62, Color(0.30, 0.10, 0.02), 0.10),
 		"bronze_light": _make_mat(BRONZE_LIGHT, 0.48, Color(0.42, 0.15, 0.03), 0.16),
 		"gold": _make_mat(GOLD, 0.32, Color(0.88, 0.44, 0.08), 0.42),
@@ -58,8 +59,8 @@ static func build(s: float = 1.0) -> Node3D:
 	var glow_hot: Material = mats["glow_hot"]
 	var core_red: Material = mats["core_red"]
 
-	# ---------------------------------------------------------------- 深紫黑曜石外壳（勾出心形暗边）
-	# 比紫晶心体略大一圈、略靠后，斜俯视时形成一圈像像素图深紫描边的深色轮廓
+	# ---------------------------------------------------------------- 黑曜石外壳（勾出心形暗边）
+	# 比晶红心体略大一圈、略靠后，斜俯视时形成一圈深色轮廓
 	var back_l := _ball(center, obsidian, Vector3(-0.43 * s, 0.38 * s, -0.16 * s), 0.55 * s, 1.02)
 	var back_r := _ball(center, obsidian, Vector3(0.43 * s, 0.38 * s, -0.16 * s), 0.55 * s, 1.02)
 	var back_shell := _taper(center, obsidian, Vector3(0.0, 0.20 * s, -0.16 * s),
@@ -72,13 +73,13 @@ static func build(s: float = 1.0) -> Node3D:
 				sm.radial_segments = 8
 				sm.rings = 4
 
-	# ---------------------------------------------------------------- 紫晶心体：双瓣 + 倒棱锥尖端
+	# ---------------------------------------------------------------- 赤红晶心：双瓣 + 倒棱锥尖端
 	_ball(center, heart, Vector3(-0.42 * s, 0.36 * s, 0.0), 0.49 * s, 1.02)
 	_ball(center, heart, Vector3(0.42 * s, 0.36 * s, 0.0), 0.49 * s, 1.02)
 	_ball(center, heart, Vector3(0.0, 0.10 * s, 0.0), 0.52 * s, 0.96)
 	_taper(center, heart, Vector3(0.0, 0.16 * s, 0.04 * s),
 		Vector3(0.0, -0.92 * s, 0.04 * s), 0.74 * s, 0.0, 6)
-	# 双瓣的淡紫高光棱面（对应参考图两瓣上的亮色方块）
+	# 双瓣的亮赤高光棱面（对应参考图两瓣上的亮色方块）
 	for i in range(2):
 		var sx: float = 1.0 if i == 0 else -1.0
 		_octa(center, heart_light, Vector3(0.42 * s * sx, 0.50 * s, 0.40 * s), 0.16 * s, 0.26 * s)
@@ -91,7 +92,7 @@ static func build(s: float = 1.0) -> Node3D:
 	# 核心红宝石 + 亮黄熔火心（把参考图中央那点红光做成 boss 的熔岩胸裂）
 	_octa(center, core_red, Vector3(0.0, -0.06 * s, 0.43 * s), 0.26 * s, 0.44 * s)
 	_octa(center, glow_hot, Vector3(0.0, -0.06 * s, 0.53 * s), 0.15 * s, 0.30 * s)
-	# 参考图下腹三处红点：做成三粒嵌在紫晶上的熔火宝石
+	# 参考图下腹三处红点：做成三粒嵌在晶红心体上的熔火宝石
 	for spot in [[-0.24, -0.26, 0.44], [0.24, -0.24, 0.44], [0.0, -0.52, 0.34]]:
 		var p := Vector3(float(spot[0]) * s, float(spot[1]) * s, float(spot[2]) * s)
 		_ball(center, core_red, p, 0.085 * s, 1.0)
@@ -132,7 +133,7 @@ static func build(s: float = 1.0) -> Node3D:
 		_ball(center, gold, h2, 0.105 * s, 0.65)
 		_box(center, fissure, Vector3(0.90 * s * sx4, 0.84 * s, 0.12 * s),
 			Vector3(0.045 * s, 0.20 * s, 0.05 * s), -0.20 * sx4)
-		# 参考图弯角内侧那道亮粉边
+		# 参考图弯角内侧那道亮色边
 		_ball(center, heart_light, Vector3(0.72 * s * sx4, 0.80 * s, 0.16 * s), 0.06 * s, 1.0)
 
 	# ---------------------------------------------------------------- 金爪箍 + 两侧晶刺触须 + 底尖
@@ -141,20 +142,20 @@ static func build(s: float = 1.0) -> Node3D:
 		_taper(center, gold, Vector3(0.64 * s * sx5, 0.02 * s, 0.24 * s),
 			Vector3(0.42 * s * sx5, -0.36 * s, 0.44 * s), 0.085 * s, 0.03 * s, 5)
 		_ball(center, bronze_light, Vector3(0.62 * s * sx5, 0.02 * s, 0.24 * s), 0.095 * s, 0.70)
-		# 上 / 下两对小晶刺，对应像素图两侧伸出的紫色尖突
+		# 上 / 下两对小晶刺，对应像素图两侧伸出的尖突
 		var t1 := Vector3(1.10 * s * sx5, 0.04 * s, -0.04 * s)
 		var t2 := Vector3(0.92 * s * sx5, -0.70 * s, -0.04 * s)
 		_taper(center, heart_deep, Vector3(0.74 * s * sx5, 0.06 * s, -0.02 * s), t1, 0.10 * s, 0.025 * s, 5)
 		_taper(center, heart_deep, Vector3(0.50 * s * sx5, -0.42 * s, 0.0), t2, 0.09 * s, 0.02 * s, 5)
 		_octa(center, heart_light, t1, 0.065 * s, 0.11 * s)
 		_octa(center, heart_light, t2, 0.055 * s, 0.10 * s)
-	# 底部尖柱：参考图的深紫下垂尖端
+	# 底部尖柱：参考图的深色下垂尖端
 	_taper(center, heart_shadow, Vector3(0.0, -0.84 * s, 0.02 * s),
 		Vector3(0.0, -1.24 * s, 0.02 * s), 0.13 * s, 0.04 * s, 5)
 	_octa(center, heart_deep, Vector3(0.0, -1.18 * s, 0.02 * s), 0.08 * s, 0.18 * s)
 
 	var light := OmniLight3D.new()
-	light.light_color = Color(0.86, 0.38, 1.0)
+	light.light_color = Color(1.0, 0.26, 0.16)
 	light.light_energy = 2.6
 	light.omni_range = 7.0 * s
 	light.position = Vector3(0.0, 0.10 * s, 0.45 * s)

@@ -5,6 +5,211 @@
 
 ---
 
+## 2026-12-26（十一）第三关终波改为无限出怪
+
+**反馈**：「最后一波应该是无限的怪」。口径确认：仅第三关（炎龙洞穴）熔心之主终波；大首领被击败 / 终章过场开始后停止补怪。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/Waves.gd` `is_endless_wave()` / `spawn_interval()` | 抽出 `is_endless_wave(wave, opts)`（`is_big_boss_wave` 且压轴为熔心之主），`spawn_interval()` 改用它；终波间隔仍为首批 104 只 ÷ `LAVA_WAVE_SPREAD`(85 秒) ≈ 0.817 秒 | 覆盖（十）里「整波 85 秒出完」的有限队列：无限补充的每一批沿用同一间隔，压力全程平均、不会中途断档 |
+| `scripts/Waves.gd` `endless_batch(wave, opts)` | 复用 `plan(wave, opts)` 的当波构成生成下一批，剔除大 / 小首领、入口驻守型与熔心之主（保证不会重复刷首领），极端空批兜底为同波次规模小兵 | 主队列出完由 Main 直接换上这一批继续出怪，构成与第 10 波一致 |
+| `scripts/Main.gd` `spawn_infinite` / `_lava_boss_alive()` / `_process()` | 开波时按 `Waves.is_endless_wave()` 记录；`_process()` 中若 `spawn_infinite`、非终章过场、`spawn_queue` 已空且 `lava_boss` 组里仍有存活首领，就补一批 `endless_batch()`；出怪分支增加 `not _finale_active` 守卫 | 熔心之主倒下后 `_die()` 立刻移出 `lava_boss` 组并进入终章过场，之后不再补怪、不再出怪 |
+| `scripts/Main.gd` `play_lava_boss_heart_finale()` / `_end_wave()` / 调试清场复位 | 终章过场开始时 `spawn_infinite = false` 并清空 `spawn_queue` / `spawn_timer`；收波、跳波测试与 `debug_clear_enemies()` 也清零 `spawn_infinite` | 防止过场期间继续刷怪，避免无限队列导致波次永远结束不了 |
+| `scripts/GameUI.gd` 熔心之主首领介绍页、`scripts/Main.gd` 登场提示、`scripts/MapDefs.gd` `volcano.hint`、`README.md` | 文案统一为「第 10 波小怪无限补充、固定节奏均匀出直到熔心之主被击败」 | 情报 / 介绍页 / 文档与实际行为一致 |
+
+**验证**：无头探针（已删除）实测 `is_endless_wave` 对炎龙第 10 波为 true，裂谷 / 霜渊第 10 波与炎龙第 1~9 波均为 false；`spawn_interval(10, 104, volcano)` ≈ 0.817 秒；`endless_batch(10, volcano)` 返回 103 只且不含 `VOLCANO_BOSS` / 其他首领，多次调用构成与 `plan(10)` 剔除首领后一致。`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（十）熔心之主终波均匀出怪 / 一阶段熔火战吼 / 血量与能量再上调
+
+**反馈**：「第三张图最后一波出怪应该平均，不能一上来就那么多，过了一会儿就没什么怪了，应该平均一下，然后boss一阶段应该有战吼强化场上所有怪物，boss血量和能量还是低了」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/Waves.gd` `LAVA_WAVE_SPREAD` / `spawn_interval()` | 新增终波均摊窗口 85 秒：`big_boss_kind(opts) == VOLCANO_BOSS` 时出怪间隔 = `max(interval(wave), 85 / 整波队列长度)`，其余地图 / 波次仍用 `interval(wave)` | 原第 10 波约 104 只按 0.395 秒间隔 40 秒就倒完（开场怪海 + Boss 召唤，随后只剩零散召唤物）；均摊后约 0.82 秒一只、约 85 秒出完，压力更平均 |
+| `scripts/Main.gd` `spawn_interval` 成员 | 开波时 `Waves.spawn_interval(wave, spawn_queue.size(), _wave_opts())` 算一次并缓存，`_process()` 用它重置 `spawn_timer`；清场 / 跳波复位时清零 | 间隔按整波总数一次算定，不随剩余队列变化（否则会前慢后快）；不影响雪人王「入口驻守」仍在用的 `Waves.interval()` |
+| `data/EnemyData.gd` `LAVA_BOSS_WARCRY_*` / `LAVA_BOSS_P2_WARCRY_COEF` | 新增战吼常量：首次 4.0 秒、一阶段每 10.0 秒、全图 +30% 移速持续 4.0 秒、二阶段间隔 ×0.75（7.5 秒） | 一阶段原本只会召唤、没有任何强化手段；战吼「全图不限距离」符合「强化场上所有怪物」，加速取最强不叠乘 |
+| `scripts/Enemy.gd` `_volcano_warcry_timer` / `_lava_boss_warcry()` / `_tick_lava_boss()` | 新增计时器（`spawn` 时按 `LAVA_BOSS_WARCRY_FIRST` 初始化），在充能阶段到点触发 `_lava_boss_warcry()`：遍历 `enemies` 组对所有存活友军 `apply_haste()` + `pulse_warcry()`，配熔火色冲击环 / 闪光 / 飘字「熔火战吼 xN」与音效；眩晕期间暂停计时 | 一阶段起就有战吼，二阶段更密；眩晕窗口内不吼，给玩家喘息 |
+| `data/EnemyData.gd` `Kind.VOLCANO_BOSS` | `hp` 3600 → **5400**（+50%，第 10 波实际 26,865 → **40,297**，护甲仍 12%）；`LAVA_BOSS_KILLS_REQUIRED` 45 → **65**（+44%）；`desc` 补战吼、65 只与二阶段战吼间隔 | 反馈血量与能量门槛仍偏低；配合均匀出怪，65 杀需要更长时间充能 |
+| `scripts/GameUI.gd` 熔心之主首领介绍页、`scripts/Main.gd` 登场提示、`scripts/MapDefs.gd` `volcano.hint`、`README.md` | 同步战吼机制、65 只、基础血量 5400 / 第 10 波约 40297、终波均匀出怪说明；情报与介绍页数值均读 `EnemyData` 常量 | 玩家在开战前与情报面板都能看到新机制与新门槛 |
+
+**验证**：无头探针（已删除）实测 `Waves.spawn_interval(10, 104, volcano_opts)` ≈ 0.817 秒、裂谷 / 霜渊与普通波次仍为原 `interval()`；`Waves.plan(10, volcano_opts)` 总数 104；熔心之主登场后 4 秒触发首次战吼、一阶段间隔 10 秒、半血后间隔 7.5 秒，场上小怪 `_haste_timer > 0` 且 `_haste = 0.30`；`VOLCANO_BOSS` 第 10 波实际血量 40296.96、`LAVA_BOSS_KILLS_REQUIRED = 65`。`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（九）地图切换工具跳章时自动三选一补选缺失遗物
+
+**反馈**：「利用地图切换工具切换地图应该将前面所缺的遗物用选择补上」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameState.gd` | 新增 `pending_relic_picks: int`（不随 `reset()` 清空），用于跨场景传递「还差几张遗物要补选」 | `change_scene_to_file` 传不了参数，沿 `carried_buffs` 同款暂存区思路 |
+| `scripts/Main.gd` `go_to_map()` / `_expected_relics_before()` / `_owned_relic_count()` | 切图前按 `MapDefs.ids()` 顺序统计目标章节之前每张图应有的遗物数（每图 `RELIC_WAVES.size()` = 2 次），减去 `taken_cards` 已拿总数得到缺口写入 `GameState.pending_relic_picks`；正常从第 10 波打完切下一章时缺口正好为 0，行为不变 | 用切换器从裂谷直接跳霜渊 → 补 2 次；跳炎龙 → 补 4 次；只拿过 1 次再跳则补差额 |
+| `scripts/Main.gd` `_ready()` / `_offer_backfill_card()` / `choose_card()` | 新场景读完快照/继承遗物后取走 `pending_relic_picks`，开局 `call_deferred("_offer_backfill_card")` 弹出三选一；每选一张 `_backfill_picks_left` 减 1 并继续弹下一张，全部补完 `_flash_info("已补齐前面章节缺失的遗物（共补选 N 张）")` | 补选走正式卡牌面板，可正常选到不同的强化、`Cards.apply` 与 `taken_cards` 计数、`_save_run()` 同步落盘；`unique` 卡已拿不会重复出现 |
+| `scripts/GameUI.gd` `show_cards(cards, title_override := "")`、地图切换面板副标题 | 卡牌面板支持自定义标题，补选时显示「补选遗物（还差 N 张）—— 选择一张强化卡」；切换器说明补上「跳到后面章节会自动补选前面章节缺的遗物」 | 让玩家清楚这不是波次结算而是跳章补遗物；面板本身全屏 `MOUSE_FILTER_STOP`，补选期间不会误操作战场 |
+| `scripts/TitleUI.gd` `_start_game()`、`scripts/GameUI.gd` `_on_restart()` | 清零 `GameState.pending_relic_picks` | 避免新开一局 / 重开误继承上一次切图留下的补选次数 |
+
+**验证**：无头探针（已删除）实测 `_expected_relics_before` = 裂谷 0 / 霜渊 2 / 炎龙 4；预设 `pending_relic_picks = 3` 进入炎龙后开局自动弹出卡牌面板，标题「补选遗物（还差 3 张）」、连选 3 张后缺口归零、面板关闭、`damage/rate/range` 分别 +0.12/+0.13/+0.15 且 `taken_cards` 计数正确、`pending_relic_picks` 已清空。`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（八）第三图巨型怪延后到第 6 波 / 熔心喷发全图共烧 4 座
+
+**反馈**：「在第三张图巨型怪应该在第六波后出现，熔岩喷发摧毁的布防台再加一个」。
+确认口径：巨型怪 = 熔岩恶魔 + 炎岩巨魔都算；出现波次 = 第 6 波起；喷发 +1 = 保持 3 / 6 / 9 三次，其中第 6 波左右各烧 1 座（全图共 4 座）。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/Waves.gd` `plan()` | 熔岩恶魔（`hellfire`）`n >= 2` → **`n >= 6`**，数量 `clampi(n - 5, 1, 2)`（第 6 波 1 只、第 7 波起 2 只）；炎岩巨魔（`magmagolem`）`n >= 3` → **`n >= 6`**，数量 `clampi(n - 5, 1, 3)`（第 6 波 1 只、第 7 波 2 只、第 8 波起 3 只） | 原来第 2 / 3 波就出高护甲大块头，前期压力过大；现在第 1~5 波只有火苗小鬼与通用小怪（+第 4 波火翼蝠魔），第 6 波起两只巨型怪各先来 1 只 |
+| `scripts/Main.gd` `_erupt_cover()` / `_erupt_slot_pair()` / `_erupt_lava_if_due()` | 抽出 `_erupt_cover()` 复用覆盖表；新增 `_erupt_slot_pair()`：左右两侧各挑 1 座、按「两只都空台 > 一空一有塔 > 都有塔」优先，并用 `_keeps_cover(cover, li, ri)` 校验两座同时封死仍全线覆盖；`_erupt_lava_if_due()` 读取地图 `erupt_pair_waves`，命中则烧一对并由提示语播报「左右各烧掉一座」，否则仍走单座 `_erupt_slot_one()` | 全图被永久封死的布防台由 3 座回到 4 座；第 6 波那次一次烧左右各 1 座（仍优先空台、仍保覆盖） |
+| `scripts/MapDefs.gd` `volcano` | 新增 `"erupt_pair_waves": [6]`；`erupt_waves` 保持 `[3, 6, 9]`；注释与 `hint` 同步「第 6 波起出熔岩恶魔 / 炎岩巨魔」「第 3、9 波各 1 座、第 6 波左右各 1 座，全图共 4 座」 | 数据驱动，后续想换「哪一次烧 2 座」只改这个数组 |
+| `scripts/Main.gd` 顶部注释 / `_wave_opts()` 注释 / `_start_wave()` 注释、`README.md` | 同步波次与喷发文案 | 保持文档与行为一致 |
+
+**验证**：无头探针（已删除）实测 `Waves.plan` 第 1~5 波熔岩恶魔 / 炎岩巨魔均为 0、第 6 波各 1、第 7 波各 2、第 8~10 波 2+3；三次喷发分别烧 1 / 2 / 1 座共 4 座，第 6 波配对确为一左一右且均为空台；全台有塔时仍能选出左右各一。`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（七）岩石封锁改为每只一次 / 熔心喷发优先烧空台
+
+**反馈**：「岩石封锁这个技能只能使用一次，岩浆喷发时毁掉的布防塔优先为没有布置塔的位置」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/Enemy.gd` `_rock_seal_used` / `_tick_rock_seal()` | 加一次性标记（`spawn` 时置 false），放出一次封锁后立即置 true 并在后续帧直接返回；找不到目标仍每 0.8 秒重试直到放出唯一一次；移除冷却与半血加速逻辑 | 原来一只炎岩巨魔每 11 秒（半血 7.7 秒）可反复封塔，多只同屏时输出被轮番哑火；现在每只整场最多封 1 座 4.5 秒 |
+| `data/EnemyData.gd` | 删掉不再使用的 `ROCK_SEAL_INTERVAL`、`ROCK_SEAL_ENRAGE_COEF`；`MAGMAGOLEM.desc` 补「每只只用一次」 | 清掉死常量，图鉴与实际行为一致 |
+| `scripts/Main.gd` `_erupt_slot_one()` | 候选分 4 档按序取：优先侧空台 → 另一侧空台 → 优先侧有塔台 → 另一侧有塔台，均需通过 `_keeps_cover()` 全线覆盖校验 | 优先吞掉没建塔的空台，尽量不让玩家白损炮塔；只有确实没有合规空台时才烧有塔的台 |
+| `scripts/MapDefs.gd` 注释 / `hint`、`data/EnemyData.gd`、`README.md` | 同步「每只一次」「优先空台」文案 | 情报与说明一致 |
+
+**验证**：无头探针（已删除）实测炎岩巨魔首次 `apply_rock_seal` 1 次、清掉封锁后再跑 20 秒不再触发且 `_rock_seal_used = true`；喷发在全空台 / 全有塔 / 仅 1 个空台三种情况下分别按优先级命中目标；`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（六）熔心之主能量门槛与血量再上调
+
+**反馈**：「打boss所需的能量数还是太少，并且boss血量也太低」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `data/EnemyData.gd` `LAVA_BOSS_KILLS_REQUIRED` | 28 → **45**（+61%） | 上一轮 12→28 后仍会被召唤物 + 第 10 波怪海很快充满、眩晕窗口过密；45 杀配合 `LAVA_BOSS_SUMMON_LIVE_CAP = 12` 与 3.5 秒召唤间隔，让「清怪充能 → 7 秒眩晕集火 → 恢复无敌」的循环更有份量 |
+| `data/EnemyData.gd` `Kind.VOLCANO_BOSS.hp` | 2400 → **3600**（+50%，护甲仍 12%） | 第 10 波按 `Waves.hp_scale(10, volcano)` = 4.24 × 1.76 = 7.4624 结算，实际血量由 17,910 → **26,865**（雪人王第 10 波约 10,091，终章 Boss 约为其 2.66 倍），需要跨多个眩晕窗口才打得穿 |
+| `scripts/MapDefs.gd` `volcano.hint`、`README.md` | 文案同步「45 只」与「基础血量 3600 / 第 10 波约 26865」 | 情报、首领介绍页与图鉴等处读 `LAVA_BOSS_KILLS_REQUIRED` 常量自动跟随，只改硬编码的静态文案 |
+
+**验证**：`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（五）熔心喷发由「每次左右各 1 座」减为「每次 1 座、全图共 3 座」
+
+**反馈**：「第三张地图的熔岩喷发摧毁的布防位置有点多了改成3个吧」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/Main.gd` `_erupt_slot_one()`（原 `_erupt_slot_pair()`）、`_keeps_cover()`（原 `_pair_keeps_cover()`）、`_erupt_lava_if_due()` | 每次喷发只挑 **1 座**未封布防台，按 `erupt_waves` 中的波次序号左右交替（第 3 波左、第 6 波右、第 9 波左）；优先一侧找不到不破坏覆盖的位置时回退另一侧；提示语按实际被烧的左右侧播报 | 原来第 3 / 6 / 9 波各烧左右 2 座 = 全图永久封死 6 个布防台，玩家后期可建位被削太狠；改为 3 波 × 1 座 = **合计 3 个**，仍保留「剩余布防台覆盖整条路线」校验 |
+| `scripts/Main.gd` 顶部注释 / `_start_wave()` 注释、`scripts/MapDefs.gd` `volcano` 注释与 `hint` | 同步「每次 1 座、全图共 3 座」文案 | 情报与开始 UI 说明和实际行为一致 |
+
+**说明 / 验证**：Boss 二阶段「岩浆团砸塔」（`LAVA_BOSS_ERUPT_MIN/MAX = 1~2`）是另一套机制，塔位不永久封死，未改动。无头探针（已删除）实测 `[3, 6, 9]` 三次分别选中 `(5,9)` 左 / `(22,5)` 右 / `(8,13)` 左，共 3 座、余 17 座且覆盖校验通过；`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（四）塔攻击音换成真实纯发射 OGG（无人声）
+
+**反馈**：「这里的声音哪些只是单纯的塔的攻击音效」→「不要有人的声音就行」→「你帮我把塔的攻击音效改一下」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `assets/audio/towers/`（新增 24 个 `.ogg`） | 从 `F:/godot111/extracted/audio/_assets/kr6-desktop/sounds/files` 只拷入 `kr6_sfx_towers_*_basicAttack_*` 的 `cast` / `rapidFire` / `var` 发射音 | King's Rush 的命名把人声独立在 `kr_voice_*` / `kr_<unit>_*`（taunt / skill / levelup / death）里，`kr6_sfx_towers_*` 全是纯音效；只取实际用到的 24 个，避免塞无用文件 |
+| `scripts/Sound.gd` | 新增 `TOWER_DIR`、`TOWER_TRIM_DB := -6.0`、`TOWER_ATTACK_COOLDOWN := 0.045`、`_tower_attacks` / `_tower_last_ms`、`_load_tower_attacks()`、`play_tower_attack(kind, volume_db)`；`MAX_PLAYERS` 12→20；`_streams["shoot"]` 兼容指向箭塔发射音；`play()` 重置 `pitch_scale = 1.0` | 7 种塔各有专属发射音与 3~5 个随机变体，随机 ±4% 变调避免连发机械重复；真实录音比程序化合成更响，额外压 6dB 且同类 45ms 内只响一次，密集开火不炸耳也不抢占光播放器池 |
+| `scripts/Tower.gd` | 5 处 `Sound.play("shoot", …)`（喷火起手、雷暴、过载、常规 `_shoot`、冰塔射线首帧）改为 `Sound.play_tower_attack(kind, …)` | 按 `TowerData.Kind` 分派：`ARROW→archerGarrison`、`CANNON→dwarvenCulverin`、`FROST→arcaneForger`、`TESLA→sunrayMaster(rapidFire)`、`FLAME→sentryWatchtower`、`POISON→alchemistShack`、`MINER→royalCatapult`；原有各调用点 dB 相对关系保留 |
+| `README.md` | 特性表、目录树、「音效与特效」、踩坑条目 21 同步 | 「零外部音频」改为「真实塔攻击音 + 合成提示音」 |
+
+**踩坑 / 验证**
+
+- Godot 4.7 对 `.ogg` 需要先 `--headless --import` 生成 `.import` 才能 `load()`；24 个资源导入无报错。
+- `_get_player()` 在达到上限时会抢占在播播放器，因此 `play()` 与 `play_tower_attack()` 都必须显式重设 `stream` / `volume_db` / `pitch_scale`，否则被抢占的播放器会残留上一次的变调。
+- 无头探针（已删除）：7 组共 24 个 `AudioStreamOggVorbis` 全部加载成功，文件名均含 `basicAttack` 且不含 `voice` / `taunt`，7 种塔的 `play_tower_attack()` 与兼容入口 `play("shoot")` 均正常；`smoke_test.tscn` → PASS。
+
+**后续微调（同日）**：「炮塔的攻击音效太大了，还有雷电塔和毒药塔都挺大的」。用 ffmpeg `volumedetect` 实测 7 组 OGG：箭塔均值 -22.2 / 峰值 -7.0 dB、炮塔 -17.4 / -1.6 dB（最响）、冰塔 -24.1 / -3.7 dB、雷电塔 -27.2 / -8.3 dB、喷火塔 -19.7 / -2.4 dB、毒瓶塔 -25.9 / -9.2 dB、矿工塔 -21.5 / -2.8 dB。`Sound.gd` 新增 `TOWER_KIND_TRIM_DB`：炮塔 -7.0dB、雷电塔 -4.0dB、毒瓶塔 -4.0dB，其余塔 0 不动；炮塔从总体 -8dB 压到 -15dB，雷电 / 毒瓶压到 -12dB。雷电与毒瓶均值并不高但高频尖，衰减 4dB 刚好削掉刺耳感而不闷。探针与 `smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（三）第一关大首领白雾半径小幅回调：6.6 → 6.0
+
+**反馈**：「第一关boss放的雾气再缩小一点点」。
+
+**改动**
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `data/EnemyData.gd` `FOG_RADIUS` | 6.6 → **6.0**（约 3.3 → 3.0 格，覆盖面积 −17%）；注释与 `README.md` 同步 | 雾里的敌人不可锁定 / 免伤，略缩一圈后减轻第一关第 10 波的无敌路段长度；团数仍 3、铺设区间仍 30%~72% |
+
+**说明**：`FogBank.radius`、`FogBank.contains()`（判定）、`Main._spawn_fog()` 的雾团最小间距（`FOG_RADIUS × 1.7`）都读同一个常量，表现与判定自动同步，无需改脚本。`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（二）情报面板改为可上下滚动
+
+**反馈**：「情报做个可以上下拉的，有时候字太多看不全」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/GameUI.gd` `_build_info()` | 在「情报」标题行与「升级 / 出售」按钮之间插入 `info_scroll: ScrollContainer`（竖向自动、横向禁用）包裹 `lbl_info`；滚动条按面板深蓝配色定制槽与滑块 | 标题与操作按钮保持固定，只有正文滚动；长情报（地图说明 / 塔属性 / 波次提示）不再被 250 高面板裁掉看不全 |
+| `scripts/GameUI.gd` `set_info()` | 文本变化时把 `info_scroll.scroll_vertical` 归零 | 悬停到别的塔或 `_flash_info` 弹出新提示时自动回到顶部，避免新内容藏在下方；文本不变时不动滚动位置，方便慢慢读 |
+
+**踩坑 / 验证**
+
+- `lbl_info` 的 `size_flags_vertical` 从 `SIZE_EXPAND_FILL` 改成默认 `SIZE_FILL`、并加 `size_flags_horizontal = SIZE_EXPAND_FILL`：这样 Label 按正文自然高度撑开 ScrollContainer 的内容区（滚轮才有滚动范围），横向则跟着面板宽度自动换行；原来的 `EXPAND_FILL` 会让它只占视口高度、长文直接被裁。
+- `ScrollContainer` 自己会吞掉可滚动时的滚轮事件，所以鼠标停在情报面板上滚动不会顺带缩放镜头（不需要额外改 `Main._unhandled_input`）。
+- 无头探针（已删除）：40 行长情报实测 81 行 / 2103 像素内容在 179 像素视口内可滚、`scroll_vertical` 可设、换新情报后自动回顶；`smoke_test.tscn` → PASS。
+
+---
+
+## 2026-12-26（一）火墙下线 / 岩石封锁 / 终章节奏与破冰修复
+
+**反馈**：「火翼蝠魔的点火墙删除，炎岩巨魔加一个技能可以用岩石封锁住一个塔，打第三关boss的时候所需要的能量太少，而怪物又很多导致boss一下就晕眩了，第三张地图没有小boss,下面的开始ui不用写第五波是boss波，第二张地图打最后一波的时候，会出现（红圈）异常破冰，然后把隐形怪根据游戏其它模型做一个3d模型，最后第三张图的boss的心脏模型再偏红一点，要符合火山的环境，并且在大boss战的时候，一旦大boss进入水晶直接清空水晶血量，小boss扣五点，当最后成功打败第三张boss时，游戏倍速应该强制转换回一倍速度，它的心脏将会慢慢与水晶融合，然后把所有怪物全部清除」。
+
+**改动**
+
+| 文件 | 改动 | 作用 / 理由 |
+| --- | --- | --- |
+| `scripts/FireWall.gd`（删除）、`scripts/Enemy.gd`、`scripts/Tower.gd`、`scripts/Main.gd`、`data/EnemyData.gd`、`scripts/MapDefs.gd`、`scripts/Waves.gd` | 移除火翼蝠魔点火墙全部链路：`_fw_timer` / `_tick_fire_wall` / `_fire_wall_spot` / `_fire_wall_host` / `FIREWALL_*` / `_clear_fire_walls()` / `Tower._blocked_by_fire_wall()`，并改掉提示与图鉴文案 | 旧技能一封就是一整侧 3 个塔位，玩法过于霸道；注意喷火塔变异「火墙」（`flame_wall`）是另一套东西，保留未动 |
+| `scripts/Tower.gd` | 新增 `_rock_seal_timer` / `_rock_seal_root` / `apply_rock_seal()` / `is_rock_sealed()` / `clear_rock_seal()` / `_build_rock_seal()` / `_stop_attacks_for_seal()` | 炎岩巨魔只封**单座**塔 4.5 秒：岩块从地下顶出裹住塔身并带熔岩裂缝，期间射线 / 火柱 / 电场全断，到点自动碎裂恢复；收波时 `Main._clear_rock_seals()` 统一清 |
+| `scripts/Enemy.gd` `MAGMAGOLEM` | 新增 `_rock_seal_timer` 与 `_tick_rock_seal()`：优先封最近一座未封的塔（5.0 世界单位内），冷却 11 秒、半血 ×0.7 | 给炎岩巨魔一个与主题一致的主动压制技能，同时不造成「整侧哑火」的绝望感；重复封塔有去重，另加首现提示 |
+| `data/EnemyData.gd` | `LAVA_BOSS_KILLS_REQUIRED` 12→28、`LAVA_BOSS_STUN_TIME` 8→7、`LAVA_BOSS_SUMMON_INTERVAL` 2.6→3.5、新增 `LAVA_BOSS_SUMMON_LIVE_CAP := 12`；`Enemy._lava_boss_summon()` + `Main.spawn_lava_minion()` 给召唤物打 `lava_summon` meta | 原来怪海一冲上来几秒就把 12 点能量打满、boss 刚出场就被无限眩晕；提高门槛 + 放慢召唤 + 限制同时存活召唤物，让战斗有「先清怪充能、再抓眩晕窗口集火」的节奏 |
+| `scripts/MapDefs.gd` `volcano`、`scripts/Main.gd` `_wave_opts()`、`scripts/Waves.gd` | 地图新增 `"no_mini_boss": true`，`_wave_opts()` 透传 `opts["no_mini_boss"]`；`is_mini_boss_wave(wave, opts)`、`boss_name()`、`plan()` 都尊重该开关 | 第三关第 5 波不再显示「⚠ 首领波」（下方开始 UI 同步恢复成普通波次），第 10 波也不再额外塞小首领护卫；前两关第 5 波行为不变 |
+| `scripts/Enemy.gd` `_start_swim()`、`scripts/Main.gd` `register_ice_hole()` | 冰洞中心由「岸格与冰格中点」改为**第一格水面向湖内再推 0.45**（半径 ≈1.29 的冰洞与白冰碴环完整落在冰面内），同一入口以世界坐标键去重，只破一次冰 | 原中点正好压在岸线上，白冰碴环画到雪地上；第 10 波最多 4 只碎冰者从西侧同一破冰口入水会叠出夸张的异常破洞（红圈处）。实测西侧路线 `shore=(5,10) → water=(6,10) → hole=(-14.55, 0.8, 0.0)`，落在 `cell=(6,10)` 且距岸心 2.45 > 1.0+1.29 |
+| `scripts/CloakModel.gd`（新增）、`scripts/Enemy.gd`、`data/EnemyData.gd` | 程序化 3D 兜帽斗篷刺客：深紫灰斗篷 + 无脸面罩 + 青蓝发光眼缝 + 银边披肩 + 弯匕首 + 尖摆；`_cloak_mats` 让辅助材质随 `_apply_cloak_visual()` 一起淡出 | 原先隐身怪只是一个半透明球，和其它程序化 3D 怪（火苗小鬼 / 炎岩巨魔等）风格脱节；`_update_tint()` 改为包一层、最后补回隐身透明度，避免状态染色把 alpha 冲成 1.0 |
+| `scripts/LavaBossHeart.gd` | 晶心配色整体由紫转赤红（`HEART` 0.48/0.24/0.66 → 0.80/0.14/0.18，高光 / 深红 / 发光 / 点光源同步偏红），注释同步 | 贴火山熔岩环境；仍保留黑曜石、铜金弯角与熔岩裂纹，延续和 `LavaBossModel` 同一套造型语言 |
+| `scripts/Enemy.gd` `_leak()` | 大首领（`BOSS` / `SNOWKING` / `VOLCANO_BOSS`）漏进水晶直接 `lose_life(GameState.lives)` 清空焰心；小首领（`MINI_BOSS` / `PINELORD`）扣 5 点并弹「水晶 -N!」 | 首领漏怪与杂兵拉开惩罚量级，避免首领冲进水晶只掉 1 点 |
+| `scripts/Main.gd` `_force_speed_one()`、`play_lava_boss_heart_finale()`、`toggle_speed()`、`_start_heart_fusion()` | 熔心之主死亡瞬间强制 `game_speed = 1.0` + `Engine.time_scale = 1.0` 且过场中禁止切 2x；心脏抬升 / 弧线 / 俯冲放慢，抵达水晶后额外 1.45 秒慢慢融入晶核，**融合完成**才爆发净化光波并 `_purge_all_enemies()` 清全图 | 玩家常以 2x 打终章，心脏融合一闪而过；慢镜头 + 融合阶段让「心脏拯救世界」看得清，清怪时机也从抵达瞬间推迟到融合之后 |
+
+**踩坑 / 验证**
+
+- `Tower._process()` 在 `GameState.running == false`（休整 / 暂停）时直接 return，所以岩石封锁计时只在战斗中走；另加 `Main._clear_rock_seals()` 在收波与调试清场时清掉残留岩块，避免封塔带进下一波。
+- `Enemy._update_tint()` 会整份覆盖 `albedo_color` / `emission`，隐身怪的 alpha 必须在其后补写，否则状态染色或减速会让它突然显形。
+- 无头 `--import` 无解析错误；`smoke_test.tscn` → PASS；一次性 33 项断言探针（已删除）全 PASS：第三关第 5/10 波无小首领、火墙脚本不存在、能量 28 与召唤上限、心脏偏红、CloakModel 高度与透明度、大/小首领漏怪扣血、岩石封锁与收波清理、霜渊破洞坐标完全落在 `(6,10)` 冰面内、终章 2x→1x 与过场锁定倍速。
+- `README.md` 同步结局 / 终章机制 / 脚本树与隐身怪图鉴说明。
+
+---
+
 ## 2026-12-25（十七）毒瓶塔 DPS 下调 10%
 
 **反馈**：「毒塔削10%的dps」。

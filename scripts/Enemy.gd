@@ -163,6 +163,7 @@ var _body: Node3D
 var _bar_root: Node3D
 var _bar_mat: ShaderMaterial
 var _mat: StandardMaterial3D
+var _cloak_mats: Array[StandardMaterial3D] = []  # 隐身怪 3D 造型的辅助材质：隐身时一起淡出
 
 ## 血条 / 冰甲外壳的 Shader：**全工程共用一份**（材质仍然是每只怪一个，各自带自己的 ratio）。
 ## 以前是每刷一只怪就 `Shader.new()` 一次：挂机打上几千只怪，就会攒下几千个 Shader 资源，
@@ -208,12 +209,14 @@ var _volcano_stun_timer: float = 0.0
 var _volcano_kills: int = 0
 var _lava_shocked: bool = false         # 第三关 boss 眩晕时小怪同步眩晕（表现 / 停手）
 var _volcano_summon_timer: float = 0.0
+var _volcano_warcry_timer: float = 0.0  # 熔火战吼倒计时（一阶段起周期性触发，眩晕期间暂停计时）
 var _volcano_erupt_timer: float = 0.0
 var _volcano_t: float = 0.0
 var _lava_throws: Array = []       # 二阶段已触发、正在抓取 / 飞行中的岩浆团（每条记录见 _lava_boss_eruption）
 var _lava_model: Node3D = null     # 熔心之主的程序化模型根节点（LavaBossModel，用于状态染色 / 呼吸动画）
-## 火翼蝠魔的火墙计时：到点就在身下这段路上挑一侧点墙（挡 3 个塔位）
-var _fw_timer: float = 0.0
+## 炎岩巨魔的岩石封锁：每只整场只放一次，到点封住附近一座塔
+var _rock_seal_timer: float = 0.0
+var _rock_seal_used: bool = false
 
 ## 破浆而出：> 0 时整只沉在熔岩湖面以下，边上升边从喷发的火柱里钻出来。
 ## 由 Main 在「从湖里刷出火翼蝠魔」时传入；普通出怪点刷出来的默认 0。
@@ -284,11 +287,13 @@ func _init_enemy(k: int, start_pos: Vector3, world_path: Array[Vector3], hp_scal
 	_volcano_kills = 0
 	_lava_shocked = false
 	_volcano_summon_timer = float(EnemyData.LAVA_BOSS_FIRST_SUMMON)
+	_volcano_warcry_timer = float(EnemyData.LAVA_BOSS_WARCRY_FIRST)
 	_volcano_erupt_timer = 0.0
 	_volcano_t = 0.0
 	_lava_throws.clear()
 	_lava_model = null
-	_fw_timer = float(EnemyData.FIREWALL_FIRST) if k == Kind.FIREBAT else 0.0
+	_rock_seal_timer = float(EnemyData.ROCK_SEAL_FIRST) if k == Kind.MAGMAGOLEM else 0.0
+	_rock_seal_used = false
 	_emerge_total = maxf(emerge, 0.0)
 	_emerge_left = _emerge_total
 	_hands_broke_lava = false
@@ -609,6 +614,15 @@ func _tick_lava_boss(delta: float) -> void:
 		_volcano_summon_timer = float(EnemyData.LAVA_BOSS_SUMMON_INTERVAL)
 		_lava_boss_summon()
 
+	# 熔火战吼：一阶段起周期性强化场上所有怪物（二阶段吼得更密）
+	_volcano_warcry_timer -= delta
+	if _volcano_warcry_timer <= 0.0:
+		var cd := float(EnemyData.LAVA_BOSS_WARCRY_INTERVAL)
+		if _enraged:
+			cd *= float(EnemyData.LAVA_BOSS_P2_WARCRY_COEF)
+		_volcano_warcry_timer = cd
+		_lava_boss_warcry()
+
 	# 二阶段：周期性从湖里抓起岩浆团砸向炮塔
 	if _enraged:
 		_volcano_erupt_timer -= delta
@@ -632,7 +646,13 @@ func _lava_boss_summon() -> void:
 	var pool: Array = [Kind.GRUNT, Kind.GRUNT, Kind.RUNNER, Kind.SHIELD]
 	if _enraged:
 		pool = [Kind.GRUNT, Kind.RUNNER, Kind.RUNNER, Kind.SHIELD, Kind.TANK]
-	var count := int(EnemyData.LAVA_BOSS_SUMMON_COUNT)
+	# 场上召唤物已达上限就不再刷：怪太多会瞬间把水晶能量刷满、boss 刚出场就被打晕
+	var live := 0
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e != null and is_instance_valid(e) and bool(e.get_meta("lava_summon", false)):
+			live += 1
+	var count := mini(int(EnemyData.LAVA_BOSS_SUMMON_COUNT),
+		maxi(int(EnemyData.LAVA_BOSS_SUMMON_LIVE_CAP) - live, 0))
 	for i in range(count):
 		var pick: int = pool[randi() % pool.size()]
 		main.call("spawn_lava_minion", pick, hp_mul, spd_mul)
@@ -643,6 +663,30 @@ func _lava_boss_summon() -> void:
 		Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.6, 0.0),
 			Color(1.0, 0.50, 0.15), 1.8 if _enraged else 1.3, 0.30)
 	Sound.play("hit", -10.0)
+
+
+## 熔心之主「熔火战吼」：全图场上所有怪物（不限距离）一起加速，取最强不叠乘；
+## 对应数据在 EnemyData.LAVA_BOSS_WARCRY_* / LAVA_BOSS_P2_WARCRY_COEF。
+func _lava_boss_warcry() -> void:
+	var count := 0
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e == null or not is_instance_valid(e) or e == self:
+			continue
+		if bool(e.get("_dying")):
+			continue
+		e.apply_haste(float(EnemyData.LAVA_BOSS_WARCRY_HASTE), float(EnemyData.LAVA_BOSS_WARCRY_TIME))
+		e.pulse_warcry()
+		count += 1
+	var parent := get_parent()
+	if parent != null:
+		Fx.ring(parent, global_position, Color(1.0, 0.45, 0.14), 11.0, 0.6)
+		Fx.ring(parent, global_position, Color(1.0, 0.78, 0.32), 6.5, 0.45)
+		Fx.flash(parent, global_position + Vector3(0.0, _body_h * 0.7, 0.0),
+			Color(1.0, 0.52, 0.18), 2.2, 0.4)
+		if count > 0:
+			Fx.damage_number(parent, global_position + Vector3(0.0, _body_h + 1.2, 0.0),
+				"熔火战吼 x%d" % count, Color(1.0, 0.62, 0.28), count >= 6)
+	Sound.play("wave", -4.0)
 
 
 ## 二阶段技能：随机挑 1~2 座塔，红圈预警；首领伸出对应一侧的石拳探进熔岩湖抓取岩浆团，
@@ -1429,6 +1473,9 @@ func _build(d: Dictionary) -> void:
 	elif kind == Kind.FIREBAT:
 		_build_fire_bat_body(s)
 		sprite_ok = true
+	elif kind == Kind.CLOAK:
+		_build_cloak_body(s)
+		sprite_ok = true
 
 	# 优先用 res://models/enemies/enemy_<类型>.glb（放了模型就不再用程序化几何）
 	if not sprite_ok and not _build_custom_body(s):
@@ -1490,7 +1537,7 @@ func _build(d: Dictionary) -> void:
 	var bar_y := 1.05 * s + 0.25
 	if kind == Kind.FROSTLING or kind == Kind.SNOWKING or kind == Kind.PINELORD \
 			or kind == Kind.HELLDEMON or kind == Kind.FIREIMP or kind == Kind.MAGMAGOLEM \
-			or kind == Kind.FIREBAT or kind == Kind.VOLCANO_BOSS:
+			or kind == Kind.FIREBAT or kind == Kind.VOLCANO_BOSS or kind == Kind.CLOAK:
 		bar_y = _body_h + 0.20
 	# 熔心之主的血条固定在屏幕最顶部（GameUI 的 BossBar），场上不再画悬浮血条
 	if kind != Kind.VOLCANO_BOSS:
@@ -1565,6 +1612,18 @@ func _build_magma_golem_body(s: float) -> void:
 ## 火翼蝠魔（第三张图飞行怪）：程序化 3D 造型（组成见 FireBatModel）
 func _build_fire_bat_body(s: float) -> void:
 	_attach_model_body(FireBatModel.build(s), 1.32 * s)
+
+
+## 隐身怪「幕行者」：程序化 3D 造型（组成见 CloakModel）
+func _build_cloak_body(s: float) -> void:
+	var model := CloakModel.build(s)
+	_cloak_mats.clear()
+	var extras = model.get_meta("cloak_mats", [])
+	if extras is Array:
+		for m in extras:
+			if m is StandardMaterial3D:
+				_cloak_mats.append(m as StandardMaterial3D)
+	_attach_model_body(model, 1.40 * s)
 
 
 ## 把程序化 3D 造型挂到 _body 上：
@@ -1926,9 +1985,9 @@ func _process(delta: float) -> void:
 	if kind == Kind.SNOWKING:
 		_tick_roll(delta)
 	_tick_ice_armor(delta)
-	# 火翼蝠魔：飞行辅助，路过道路时在塔多的那一侧点一道火墙
-	if kind == Kind.FIREBAT:
-		_tick_fire_wall(delta)
+	# 炎岩巨魔：路过塔边时用岩石封住一座塔使其哑火
+	if kind == Kind.MAGMAGOLEM:
+		_tick_rock_seal(delta)
 
 	if heal > 0.0:
 		_heal_timer -= delta
@@ -2130,11 +2189,25 @@ func _start_swim() -> void:
 	GameState.ice_opened = true
 	var parent := get_parent()
 	var p := global_position
-	# 冰洞砸在「它和下一格水面之间」，而不是脚下，看起来才是破开冰往前走
+	# 第一格水面（冰面）的中心：不能再用「岸格与冰格的中点」，
+	# 那个中点正好压在岸线上，半径 1.3 的冰碴环会画到雪地上，看起来像岸边异常破冰。
 	var nxt := p
 	if path_idx < path_world.size():
 		nxt = path_world[path_idx]
-	var hole := Vector3((p.x + nxt.x) * 0.5, p.y, (p.z + nxt.z) * 0.5)
+	var dir_in := Vector3(nxt.x - p.x, 0.0, nxt.z - p.z)
+	var hole := nxt
+	if dir_in.length() > 0.001:
+		# 再往湖里推进一点，让整个冰洞（含白边）完整落在冰面内
+		hole = nxt + dir_in.normalized() * 0.45
+	hole.y = p.y
+	# 同一个入口只破一次冰：第 10 波最多 4 只碎冰者，重复砸会在岸边叠出夸张的破洞
+	var main := get_tree().get_first_node_in_group("main")
+	var hole_key := "%d,%d" % [int(round(hole.x)), int(round(hole.z))]
+	var fresh := true
+	if main != null and main.has_method("register_ice_hole"):
+		fresh = bool(main.call("register_ice_hole", hole_key))
+	if not fresh:
+		return
 	if not Fx.burst_seq(parent, hole + Vector3(0.0, 0.3, 0.0), "fx_ice", 2, 3.2, 0.5, 0.16,
 			Color(0.62, 0.92, 1.0), Color(0.92, 0.99, 1.0)):
 		Fx.flash(parent, hole + Vector3(0.0, 0.35, 0.0), Color(0.85, 0.97, 1.0), 1.1, 0.28)
@@ -2311,109 +2384,44 @@ func _ice_armor_aura() -> void:
 	if cast > 0:
 		Sound.play("levelup", -12.0)
 
-# ---------------------------------------------------------------- 火墙（火翼蝠魔）
+# ---------------------------------------------------------------- 岩石封锁（炎岩巨魔）
 
-## 火翼蝠魔的技能：冷却到点后，在身下这段道路上挑一侧点起一道火墙。
-## 选哪一侧：看火墙覆盖范围内两边各有多少塔，选多的那一边 ——
-## 「挡这一侧」意味着那一侧所有炮塔整座哑火，所以挡塔多的一侧收益最大。
-## 附近没有塔 / 离道路太远就不放，1 秒后再找（不白烧冷却）。
-func _tick_fire_wall(delta: float) -> void:
-	if _fw_timer > 0.0:
-		_fw_timer -= delta
+## 首次延迟到点后，在射程内挑最近的一座未被封的塔，从地下顶出岩块把它整座封住数秒。
+## 每只炎岩巨魔整场**只用一次**（找不到目标就每 0.8 秒重试，直到放出一次为止）；
+## 不摧毁塔、不退钱；只封一座，逼玩家把输出分到别的塔上。
+func _tick_rock_seal(delta: float) -> void:
+	if _rock_seal_used or _emerge_left > 0.0 or _dying:
 		return
-	# 快到家了：墙挡不住家门口的塔，还会把守军自己封住，没必要放
-	if global_position.distance_to(direct_target) < 5.0:
+	if _rock_seal_timer > 0.0:
+		_rock_seal_timer -= delta
 		return
-	var spot := _fire_wall_spot()
-	if spot.is_empty():
-		_fw_timer = 1.0
-		return
-	var host := _fire_wall_host()
-	if host == null:
-		return
-	var center: Vector3 = spot["center"]
-	var wall := FireWall.new()
-	wall.name = "FireWall"
-	_fw_timer = float(EnemyData.FIREWALL_INTERVAL)
-	host.add_child(wall)
-	wall.setup(center, spot["along"], spot["side"],
-		float(EnemyData.FIREWALL_LENGTH), float(EnemyData.FIREWALL_TIME))
-	# 起墙反馈：一圈橙色冲击环 + 「火墙」飘字，玩家能立刻明白这一侧的塔为什么哑了
-	var fx := get_parent()
-	if fx != null:
-		Fx.ring(fx, center, Color(1.0, 0.42, 0.10), 3.4, 0.6)
-		Fx.damage_number(fx, center + Vector3(0.0, 2.2, 0.0), "火墙", Color(1.0, 0.62, 0.22), false)
-	Sound.play("explosion", -16.0)
-
-
-## 找「脚下这段路」：离自己最近的道路点 + 这一段的方向，再挑出要挡的一侧。
-## 火翼蝠魔是直线飞行的，未必踩在路上；墙必须立在路上才挡得住两侧塔位，
-## 所以取最近路点，而不是直接用自己的坐标。返回 {} 表示这一刻不适合放墙。
-func _fire_wall_spot() -> Dictionary:
-	if path_world.size() < 3:
-		return {}
-	var best := -1
+	var reach := float(EnemyData.ROCK_SEAL_TOWER_RANGE)
+	var reach_sq := reach * reach
+	var best = null
 	var best_d := INF
-	for i in range(1, path_world.size()):
-		var p: Vector3 = path_world[i]
-		var d := Vector2(p.x - global_position.x, p.z - global_position.z).length_squared()
-		if d < best_d:
-			best_d = d
-			best = i
-	var road_range := float(EnemyData.FIREWALL_ROAD_RANGE)
-	if best < 0 or best_d > road_range * road_range:
-		return {}
-	var prev: Vector3 = path_world[maxi(best - 1, 0)]
-	var next: Vector3 = path_world[mini(best + 1, path_world.size() - 1)]
-	var along := Vector3(next.x - prev.x, 0.0, next.z - prev.z)
-	if along.length() < 0.0001:
-		return {}
-	along = along.normalized()
-	var center: Vector3 = path_world[best]
-	# 垂直于道路的法线：wall.blocks_tower() 用 side.dot(rel) 的符号区分「被挡的那一侧」
-	var normal := Vector3(-along.z, 0.0, along.x)
-	var half := float(EnemyData.FIREWALL_LENGTH) * 0.5
-	var reach := float(EnemyData.FIREWALL_TOWER_RANGE)
-	var dead := float(EnemyData.FIREWALL_SIDE_DEADZONE)
-	var pos_n := 0
-	var neg_n := 0
 	for t in get_tree().get_nodes_in_group("towers"):
 		if t == null or not is_instance_valid(t):
 			continue
-		var tp: Vector3 = t.global_position
-		var rel := Vector3(tp.x - center.x, 0.0, tp.z - center.z)
-		if absf(rel.dot(along)) > half:
+		if t.has_method("is_rock_sealed") and t.is_rock_sealed():
 			continue
-		var perp := rel.dot(normal)
-		if absf(perp) > reach or absf(perp) <= dead:
-			continue
-		if perp > 0.0:
-			pos_n += 1
-		else:
-			neg_n += 1
-	if pos_n == 0 and neg_n == 0:
-		return {}
-	# 挡塔多的那一侧；两边一样多时取 normal 正向（俯视下的同一个方向，行为稳定）
-	var side := normal if pos_n >= neg_n else -normal
-	return {"center": center, "along": along, "side": side}
-
-
-## 火墙挂到 Main 下的独立容器：它比这一波活得久（收波时统一清），
-## 不能跟着 enemies_root 一起被清场 —— 否则最后一波收尾时墙会瞬间消失。
-func _fire_wall_host() -> Node:
-	var par := get_parent()
-	if par == null:
-		return null
-	var main := par.get_parent()
-	if main == null:
-		return par
-	var host := main.get_node_or_null("FireWalls")
-	if host == null:
-		host = Node3D.new()
-		host.name = "FireWalls"
-		host.process_mode = Node.PROCESS_MODE_PAUSABLE
-		main.add_child(host)
-	return host
+		var dx: float = t.global_position.x - global_position.x
+		var dz: float = t.global_position.z - global_position.z
+		var dsq := dx * dx + dz * dz
+		if dsq <= reach_sq and dsq < best_d:
+			best_d = dsq
+			best = t
+	if best == null:
+		_rock_seal_timer = 0.8
+		return
+	_rock_seal_used = true
+	best.call("apply_rock_seal", float(EnemyData.ROCK_SEAL_TIME))
+	var p: Vector3 = best.global_position
+	var fx := get_parent()
+	if fx != null:
+		Fx.ring(fx, p + Vector3(0.0, 0.15, 0.0), Color(0.88, 0.36, 0.12), 1.35, 0.55)
+		Fx.flash(fx, p + Vector3(0.0, 1.2, 0.0), Color(0.98, 0.46, 0.14), 1.3, 0.35)
+		Fx.damage_number(fx, p + Vector3(0.0, 2.6, 0.0), "岩石封锁!", Color(1.0, 0.62, 0.28), true)
+	Sound.play("explosion", -14.0)
 
 
 ## 套冰甲：已有的不叠加，只把数值补到更高、时长刷新。
@@ -2768,6 +2776,13 @@ func release_rolled(pos: Vector3) -> void:
 
 
 func _update_tint() -> void:
+	_update_tint_inner()
+	# 染色会覆盖整份 albedo / emission，隐身透明度要在最后补回来
+	if cloak:
+		_apply_cloak_visual()
+
+
+func _update_tint_inner() -> void:
 	if _mat == null:
 		return
 	if kind == Kind.VOLCANO_BOSS:
@@ -2856,9 +2871,14 @@ func _apply_lava_boss_tint() -> void:
 
 ## 隐身怪：根据当前隐身状态调整身体透明度与血条可见性
 func _apply_cloak_visual() -> void:
+	var a := 0.16 if _cloaked else 1.0
 	if _mat != null:
-		_mat.albedo_color.a = 0.16 if _cloaked else 1.0
-		_mat.emission.a = 0.16 if _cloaked else 1.0
+		_mat.albedo_color.a = a
+		_mat.emission.a = a
+	for m in _cloak_mats:
+		if m != null and is_instance_valid(m):
+			m.albedo_color.a = a
+			m.emission.a = a
 	if _bar_root != null:
 		_bar_root.visible = not _cloaked
 
@@ -3008,9 +3028,21 @@ func _leak() -> void:
 		return
 	_dying = true
 	remove_from_group("enemies")
+	# 首领漏进水晶的惩罚远高于普通小怪：大首领直接清空水晶血量，小首领扣 5 点
+	var loss := 1
+	if kind == Kind.BOSS or kind == Kind.SNOWKING or kind == Kind.VOLCANO_BOSS:
+		loss = maxi(GameState.lives, 1)
+	elif kind == Kind.MINI_BOSS or kind == Kind.PINELORD:
+		loss = 5
 	GameState.on_leak()
-	GameState.lose_life(1)
+	GameState.lose_life(loss)
 	Sound.play("leak")
+	if loss >= 5:
+		var parent := get_parent()
+		if parent != null:
+			Fx.damage_number(parent, global_position + Vector3(0.0, 1.8, 0.0),
+				"水晶 -%d!" % loss, Color(1.0, 0.24, 0.18), true)
+		Sound.play("explosion", -6.0)
 	queue_free()
 
 # ---------------------------------------------------------------- 重新寻路
