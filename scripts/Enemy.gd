@@ -2387,7 +2387,7 @@ func _ice_armor_aura() -> void:
 # ---------------------------------------------------------------- 岩石封锁（炎岩巨魔）
 
 ## 首次延迟到点后，在射程内挑最近的一座未被封的塔，从地下顶出岩块把它整座封住数秒。
-## 每只炎岩巨魔整场**只用一次**（找不到目标就每 0.8 秒重试，直到放出一次为止）；
+## 每只炎岩巨魔整场**只用一次**（找不到目标就每 ROCK_SEAL_RETRY 秒重试，直到放出一次为止）；
 ## 不摧毁塔、不退钱；只封一座，逼玩家把输出分到别的塔上。
 func _tick_rock_seal(delta: float) -> void:
 	if _rock_seal_used or _emerge_left > 0.0 or _dying:
@@ -2411,7 +2411,7 @@ func _tick_rock_seal(delta: float) -> void:
 			best_d = dsq
 			best = t
 	if best == null:
-		_rock_seal_timer = 0.8
+		_rock_seal_timer = float(EnemyData.ROCK_SEAL_RETRY)
 		return
 	_rock_seal_used = true
 	best.call("apply_rock_seal", float(EnemyData.ROCK_SEAL_TIME))

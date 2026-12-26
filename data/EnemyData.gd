@@ -97,8 +97,9 @@ const ICE_FIRE_MULT := 2.6
 ## 炎岩巨魔的「岩石封锁」：走到塔附近时从地下顶出岩块，封住一座塔使其哑火数秒。
 ## 每只炎岩巨魔整场只用一次、只封单座塔（不像旧火墙那样封一整侧），给玩家留出挪火力的空间。
 const ROCK_SEAL_FIRST := 3.2           # 首次封锁延迟：登场先走一段
+const ROCK_SEAL_RETRY := 0.3           # 射程内暂时没塔（或塔都已被封）时的重试间隔
 const ROCK_SEAL_TIME := 4.5            # 单座塔被封多久
-const ROCK_SEAL_TOWER_RANGE := 5.0     # 离塔多近才能顶岩（世界单位，约 2.5 格）
+const ROCK_SEAL_TOWER_RANGE := 9.0     # 离塔多近才能顶岩（世界单位，4.5 格；原 5.0 只够贴脸，巨魔还没走到就被打死）
 
 ## 熔心之主「水晶能量爆发」的节拍（技能逻辑在 Enemy._tick_lava_boss）：
 ## 平时无敌且不可被锁定，定时从两条古道的入口召唤小怪；每击杀 KILLS_REQUIRED 只非首领敌人，
@@ -201,5 +202,5 @@ const DATA := {
 	# 造型参照用户给的火蝠原画：橙红蝠魔、奶白弯角、黄绿发光眼、展开的蝙蝠翼、下垂的带爪前肢。
 	# 它不从出怪点走：从中央熔岩湖岸破浆而出（喷发见 scripts/LavaEruption.gd），再直线飞向基地。
 	# size 1.00：模型高 ≈1.32×size → 实测身高 ≈1.32（翼展 ≈3.2），飞起来还有 0.3 的高度偏移。
-	Kind.FIREBAT: {"name": "火翼蝠魔", "hp": 110.0, "speed": 2.05, "reward": 28, "color": Color(0.95, 0.32, 0.06), "size": 1.00, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的飞行辅助：从中央熔岩湖里破浆而出，再直线飞向基地；飞得快、血薄，优先点掉免得漏进水晶"},
+	Kind.FIREBAT: {"name": "火翼蝠魔", "hp": 90.0, "speed": 1.75, "reward": 28, "color": Color(0.95, 0.32, 0.06), "size": 1.00, "flying": true, "armor": 0.0, "heal": 0.0, "split": 0, "cloak": false, "desc": "炎龙洞穴的飞行辅助：从中央熔岩湖里破浆而出，再直线飞向基地；移动偏慢、血薄，优先点掉免得漏进水晶"},
 }
